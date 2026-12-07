@@ -29,6 +29,8 @@ header{display:flex;align-items:center;gap:8px}
 #pc-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #dot{flex:none;width:9px;height:9px;border-radius:50%;background:#555}
 #dot.ok{background:#3c6;box-shadow:0 0 6px #3c6}#dot.wait{background:#c9a227}#dot.off{background:#e55}
+#hide{flex:none;padding:6px 10px;font-size:18px;border-radius:10px;background:#2a2418}
+#hide.on{background:#2c3b2a}
 #unpair{flex:none;border:0;background:none;color:#5a6070;font-size:18px;padding:4px}
 
 #view{flex:1;display:flex;min-height:0}
@@ -80,6 +82,7 @@ button.on{background:#2c3b2a;color:#9be08a}
 <div id="main" hidden>
   <header>
     <nav id="tabs"></nav>
+    <button id="hide" type="button" title="Сховати зайве на ПК (ширма)">🙈</button>
     <div id="status"><i id="dot"></i><span id="pc-name">…</span></div>
     <button id="unpair" type="button" title="Відв'язати">⏏</button>
   </header>

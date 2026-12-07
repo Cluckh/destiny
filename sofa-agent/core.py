@@ -16,7 +16,7 @@ import json
 import secrets
 import time
 
-VERSION = "2.0"
+VERSION = "2.1"
 # ПК тримає з'єднання з обома брокерами одразу; телефон бере той, що відповів першим.
 BROKERS = [("broker.hivemq.com", 8883), ("broker.emqx.io", 8883)]
 PAGE_URL = "https://cluckh.github.io/destiny/sofa/"
@@ -92,14 +92,46 @@ class Verifier:
         return [c for c in cmds[:64] if isinstance(c, dict)]
 
 
+# Що ховає режим «Ширма» з коробки. Людина змінює список у вікні Sofa Remote на ПК.
+DEFAULT_STEALTH_RULES = ["pokerstars", "steam", "epicgameslauncher", "battle.net"]
+
+
+def clean_rules(rules):
+    out = []
+    for r in rules:
+        r = str(r).strip().lower()
+        if r and r not in out:
+            out.append(r[:60])
+    return out[:50]
+
+
+def stealth_match(rules, exe, title):
+    """Правило — це слово: вікно ховається, якщо воно є в назві програми (PokerStars.exe)
+    або в заголовку вікна. Великі/малі літери не важливі."""
+    exe, title = (exe or "").lower(), (title or "").lower()
+    for r in rules:
+        r = r.lower().strip()
+        if not r:
+            continue
+        if r in exe or (r.removesuffix(".exe") in title if r.endswith(".exe") else r in title):
+            return True
+    return False
+
+
 def clamp(v, lim):
     return max(-lim, min(lim, int(v)))
 
 
-def dispatch(c: dict, inp):
+def dispatch(c: dict, inp, stealth=None):
     """Виконує одну команду через бекенд `inp` (WinInput або заглушку в тестах).
-    Повертає True, якщо стан ПК (лупа) змінився і його варто розіслати."""
+    Повертає True, якщо стан ПК (лупа, ширма) змінився і його варто розіслати."""
     a = c.get("a")
+    if a == "stealth":
+        if stealth is None:
+            return False
+        on = c.get("on")
+        stealth.set(None if on is None else bool(on))
+        return True
     if a == "move":
         inp.move(clamp(c.get("dx", 0), 800), clamp(c.get("dy", 0), 800))
     elif a == "click":
