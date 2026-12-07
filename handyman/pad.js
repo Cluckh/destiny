@@ -1,8 +1,17 @@
 // Спільні шматки інтерфейсу для всіх вкладок: тачпад, повзунок чутливості, звук.
 
+// Полегшений Sofa Remote (/sofa/) тримає свій ключ окремо, щоб не затерти спарений Handyman на тому ж телефоні.
+// Якщо свого ключа ще немає, бере ключ, збережений старим Sofa Remote (той самий префікс 'sofa.').
+const NS = (document.documentElement.dataset.edition || 'sofa') + '.';
 export const store = {
-  get(k, d) { try { const v = localStorage.getItem('sofa.' + k); return v === null ? d : v; } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem('sofa.' + k, v); } catch (e) { /* приватний режим */ } },
+  get(k, d) {
+    try {
+      let v = localStorage.getItem(NS + k);
+      if (v === null && k === 'key' && NS !== 'sofa.') v = localStorage.getItem('sofa.key');
+      return v === null ? d : v;
+    } catch (e) { return d; }
+  },
+  set(k, v) { try { localStorage.setItem(NS + k, v); } catch (e) { /* приватний режим */ } },
 };
 
 export const h = (tag, attrs = {}, ...kids) => {

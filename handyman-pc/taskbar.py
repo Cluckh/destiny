@@ -125,8 +125,8 @@ def _ensure_explorer():
     windir = os.environ.get("WINDIR", r"C:\Windows")
     explorer = os.path.join(windir, "explorer.exe")
     try:
-        import elevate
-        admin = elevate.is_admin()
+        import ctypes
+        admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         admin = False
     if admin:   # не можна, щоб Провідник (а з ним усе, що з нього запускається) став адмінським
