@@ -79,6 +79,11 @@ jobs:
           $p = Start-Process -FilePath dist\Handyman.exe -PassThru
           $p.WaitForExit(60000) | Out-Null
           Start-Sleep -Seconds 8
+          # встановлена копія, яку запустив інсталятор, має реально працювати (а не впасти з
+          # «Failed to load Python DLL», коли інсталятор вийшов і стер свою папку _MEI)
+          $alive = Get-Process Handyman -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$la\*" }
+          "installed copy alive: $([bool]$alive)"
+          if (-not $alive) { throw 'installed copy did not stay running after the installer exited' }
           Get-Process Handyman -ErrorAction SilentlyContinue | Stop-Process -Force
           $cfg = Get-Content (Join-Path $la 'Handyman\config.json') -Raw | ConvertFrom-Json
           $auto = (Get-ItemProperty -Path $run).Handyman
