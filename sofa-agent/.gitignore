@@ -1,0 +1,4 @@
+__pycache__/
+sofa-agent/build/
+sofa-agent/dist/
+*.spec
