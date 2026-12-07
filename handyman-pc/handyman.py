@@ -914,12 +914,18 @@ def selftest(out_path):
     r.stop()
     report["got"] = probe.got
     ok = probe.got == [["move", 3, 4], ["key", "alt+tab"]]
+    def dump():
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=1)
     if not LITE:
-        report["stealth"] = st = selftest_stealth()
-        report["desktop"] = dt = selftest_desktop()
-        report["desk_pick"] = dp = selftest_desk_pick()
-        report["taskbar"] = tb = selftest_taskbar()
-        ok = ok and st.get("ok", False) and dt.get("ok", False) and dp.get("ok", False) and tb.get("ok", False)
+        # пишемо звіт після кожного етапу: якщо щось зависне, CI покаже, де саме
+        for name, fn in (("stealth", selftest_stealth), ("desktop", selftest_desktop),
+                         ("desk_pick", selftest_desk_pick), ("taskbar", selftest_taskbar)):
+            report["_running"] = name
+            dump()
+            report[name] = fn()
+            ok = ok and report[name].get("ok", False)
+        report.pop("_running", None)
     report["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)

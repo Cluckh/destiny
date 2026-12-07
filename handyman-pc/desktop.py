@@ -19,7 +19,7 @@ ole32 = ctypes.WinDLL("ole32")
 FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM = 0x2, 0x4
 INVALID = 0xFFFFFFFF
 SHCNE_UPDATEDIR, SHCNE_ATTRIBUTES, SHCNE_ASSOCCHANGED = 0x1000, 0x800, 0x08000000
-SHCNF_PATHW, SHCNF_IDLIST, SHCNF_FLUSH = 0x5, 0x0, 0x1000
+SHCNF_PATHW, SHCNF_IDLIST, SHCNF_FLUSHNOWAIT = 0x5, 0x0, 0x3000
 SKIP = {"desktop.ini", "thumbs.db"}
 
 kernel32.GetFileAttributesW.restype = wintypes.DWORD
@@ -104,9 +104,9 @@ def shows_hidden_files():
 
 def refresh(paths=()):
     for p in paths:
-        shell32.SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSH, ctypes.c_wchar_p(p), None)
+        shell32.SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, ctypes.c_wchar_p(p), None)
     for d in desktop_dirs():
-        shell32.SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, ctypes.c_wchar_p(d), None)
+        shell32.SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, ctypes.c_wchar_p(d), None)
 
 
 def set_hidden(path, on):
@@ -168,8 +168,18 @@ user32.FindWindowW.restype = wintypes.HWND
 user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.FindWindowExW.restype = wintypes.HWND
 user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
-user32.SendMessageW.restype = ctypes.c_ssize_t
-user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                       wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+SMTO_ABORTIFHUNG = 0x2
+
+
+def _send(hwnd, msg, wp, lp, timeout_ms=2000):
+    """SendMessage, що не зависає назавжди, якщо Провідник завис або перезапускається."""
+    res = ctypes.c_size_t()
+    if not user32.SendMessageTimeoutW(hwnd, msg, wp, lp, SMTO_ABORTIFHUNG, timeout_ms, ctypes.byref(res)):
+        raise OSError("Провідник не відповідає")
+    return ctypes.c_ssize_t(res.value).value
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.VirtualAllocEx.restype = ctypes.c_void_p
@@ -245,7 +255,7 @@ def _names_of(lv, indices):
             it = LVITEMW(mask=LVIF_TEXT, iItem=i, iSubItem=0, pszText=r.addr + off,
                          cchTextMax=(_Remote.SIZE - off) // 2 - 1)
             r.write(it)
-            n = user32.SendMessageW(lv, LVM_GETITEMTEXTW, i, r.addr)
+            n = _send(lv, LVM_GETITEMTEXTW, i, r.addr)
             out.append(r.read_text(off, max(0, n)))
         return out
     finally:
@@ -259,7 +269,7 @@ def selected_names():
         return []
     idx, i = [], -1
     while True:
-        i = user32.SendMessageW(lv, LVM_GETNEXTITEM, i, LVNI_SELECTED)
+        i = _send(lv, LVM_GETNEXTITEM, i, LVNI_SELECTED)
         if i < 0 or len(idx) > 500:
             break
         idx.append(i)
@@ -270,7 +280,7 @@ def all_names():
     lv = desktop_listview()
     if not lv:
         return []
-    n = user32.SendMessageW(lv, LVM_GETITEMCOUNT, 0, 0)
+    n = _send(lv, LVM_GETITEMCOUNT, 0, 0)
     return _names_of(lv, range(max(0, n)))
 
 
@@ -283,6 +293,6 @@ def select_for_test(names):
         for i, n in enumerate(every):
             it = LVITEMW(stateMask=LVIS_SELECTED, state=LVIS_SELECTED if n in names else 0)
             r.write(it)
-            user32.SendMessageW(lv, LVM_SETITEMSTATE, i, r.addr)
+            _send(lv, LVM_SETITEMSTATE, i, r.addr)
     finally:
         r.close()
