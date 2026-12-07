@@ -344,11 +344,8 @@ class App:
         if hidden:
             self.root.withdraw()
         self.root.after(150, self.poll)
-        # Одразу після встановлення один раз пропонуємо права адміністратора
-        if first and FROZEN and not self.admin.get() and not self.cfg.get("admin_asked"):
-            self.cfg["admin_asked"] = True
-            save_cfg(self.cfg)
-            self.root.after(1200, lambda: (self.admin.set(True), self.toggle_admin()))
+        # Автопропозицію прав адміністратора після встановлення ввімкнемо, коли задача
+        # дивитиметься на копію в Program Files (PR «Ширма»), а не на exe у профілі користувача.
 
     def build(self):
         r = self.root
