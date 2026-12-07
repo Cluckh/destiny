@@ -135,9 +135,12 @@ jobs:
             "$($e.task): run level=$($t.Principal.RunLevel) user=$($t.Principal.UserId) exe=$($t.Actions[0].Execute) args=$($t.Actions[0].Arguments)"
             if ($t.Principal.RunLevel -ne 'Highest') { throw 'task is not elevated' }
             if ($t.Actions[0].Execute -notlike "*\$($e.dir)\$($e.dir).exe") { throw 'task points to a wrong exe' }
+            if ($t.Actions[0].Execute -notlike "$env:ProgramFiles\*") { throw 'task must point to the Program Files copy' }
+            if (-not (Test-Path $t.Actions[0].Execute)) { throw 'Program Files copy is missing' }
             if ($t.Actions[0].Arguments -notlike '*--elevated*') { throw 'task lacks --elevated' }
             $p = Start-Process -FilePath $e.exe -ArgumentList '--admin-setup', '--remove' -Wait -PassThru
             if (Get-ScheduledTask -TaskName $e.task -ErrorAction SilentlyContinue) { throw 'task was not removed' }
+            if (Test-Path (Join-Path $env:ProgramFiles $e.dir)) { throw 'Program Files copy was not removed' }
           }
 
       - uses: actions/upload-artifact@v4

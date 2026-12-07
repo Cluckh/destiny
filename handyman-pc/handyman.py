@@ -67,6 +67,11 @@ OLD_HOME = os.path.join(APPDATA, "SofaRemote")      # стара назва: Sof
 RUN_NAME, OLD_RUN_NAME = SLUG, "SofaRemote"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NO_WINDOW = 0x08000000
+# Копія для режиму адміна: Program Files змінює лише адміністратор, тож задачу з найвищими
+# правами не можна тихо «перенацілити», підмінивши exe у профілі користувача.
+PF_DIR = os.path.join(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files", SLUG)
+PF_EXE = os.path.join(PF_DIR, SLUG + ".exe")
+LAUNCH_EXE = INSTALLED_EXE if FROZEN else EXE     # що запускають ярлик і автозапуск
 
 BG, FG, DIM, ACC = "#0f1115", "#e8e6e3", "#6b7180", "#c9a227"
 HOTKEY_LABEL = "Ctrl+Alt+H"
@@ -221,7 +226,7 @@ def autostart_set(on):
     import winreg
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
         if on:
-            cmd = f'"{EXE}" --hidden' if FROZEN else f'"{sys.executable}" "{EXE}" --hidden'
+            cmd = f'"{LAUNCH_EXE}" --hidden' if FROZEN else f'"{sys.executable}" "{EXE}" --hidden'
             winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
         else:
             try:
@@ -269,13 +274,26 @@ def admin_setup(remove=False):
     """Виконується вже з правами адміністратора (--admin-setup): створює або прибирає задачу."""
     if remove:
         r = _ps(f"Unregister-ScheduledTask -TaskName '{TASK}' -Confirm:$false -ErrorAction SilentlyContinue")
+        shutil.rmtree(PF_DIR, ignore_errors=True)
         return 0
-    exe = INSTALLED_EXE if FROZEN else sys.executable
+    if FROZEN:
+        os.makedirs(PF_DIR, exist_ok=True)
+        if os.path.normcase(EXE) != os.path.normcase(PF_EXE):
+            for _ in range(12):
+                try:
+                    shutil.copy2(EXE, PF_EXE)
+                    break
+                except OSError:          # стара копія ще працює — просимо її закритись
+                    ask_running("quit")
+                    time.sleep(0.5)
+            else:
+                return 3
+    exe = PF_EXE if FROZEN else sys.executable
     arg = "--hidden --elevated" if FROZEN else f'"{os.path.abspath(__file__)}" --hidden --elevated'
     arg = arg.replace("'", "''")
     script = (
         "$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name;"
-        f"$a=New-ScheduledTaskAction -Execute '{exe}' -Argument '{arg}' -WorkingDirectory '{HOME}';"
+        f"$a=New-ScheduledTaskAction -Execute '{exe}' -Argument '{arg}' -WorkingDirectory '{PF_DIR if FROZEN else HOME}';"
         "$p=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest;"
         "$s=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries "
         "-DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 5;"
@@ -300,10 +318,24 @@ def admin_request(remove=False):
     return r.returncode == 0 and (admin_task_exists() != remove)
 
 
+def pf_outdated():
+    """Після оновлення в %LOCALAPPDATA% лежить новий exe, а задача досі дивиться на старий
+    у Program Files. Тоді просимо UAC ще раз, щоб замінити файл."""
+    if not os.path.isfile(INSTALLED_EXE):
+        return False
+    try:
+        a, b = os.stat(INSTALLED_EXE), os.stat(PF_EXE)
+    except OSError:
+        return True
+    return a.st_size != b.st_size or int(a.st_mtime) != int(b.st_mtime)
+
+
 def relaunch_elevated():
     """Звичайний запуск, а задача з правами вже є — передаємо естафету їй."""
     if not FROZEN or is_admin() or not admin_task_exists():
         return False
+    if pf_outdated():
+        admin_request()               # одне вікно UAC: оновити копію в Program Files
     return admin_task_run()
 
 
@@ -323,8 +355,18 @@ class App:
             from stealth import Stealth, hotkey_thread
             if "stealth_rules" not in self.cfg:
                 self.cfg["stealth_rules"] = list(core.DEFAULT_STEALTH_RULES)
+            from desktop import DesktopCurtain
+            from taskbar import TaskbarCurtain
+            self.desk = DesktopCurtain(self.cfg.get("desk_keep", []), bool(self.cfg.get("desk_on")),
+                                       saved=self.cfg.get("desk_hidden"),
+                                       save=lambda h: self.cfg_set("desk_hidden", h))
+            self.tb = TaskbarCurtain(HOME, self.cfg.get("tb_full"), self.cfg.get("tb_work"),
+                                     bool(self.cfg.get("tb_on")), bool(self.cfg.get("tb_swapped")),
+                                     set_swapped=lambda on: self.cfg_set("tb_swapped", on),
+                                     set_full=lambda snap: self.cfg_set("tb_full", snap))
             self.stealth = Stealth(self.cfg["stealth_rules"], on_change=lambda: self.q.put("stealth"),
-                                   saved=self.cfg.get("stealth_hidden"), save=self.save_hidden)
+                                   saved=self.cfg.get("stealth_hidden"), save=self.save_hidden,
+                                   extras=[self.desk, self.tb])
             self.hotkey_ok = hotkey_thread(lambda: self.q.put("toggle_stealth"))
 
         self.root = tk.Tk()
@@ -344,8 +386,11 @@ class App:
         if hidden:
             self.root.withdraw()
         self.root.after(150, self.poll)
-        # Автопропозицію прав адміністратора після встановлення ввімкнемо, коли задача
-        # дивитиметься на копію в Program Files (PR «Ширма»), а не на exe у профілі користувача.
+        # Одразу після встановлення пропонуємо права адміністратора (PokerStars та ігри
+        # часто запущені від адміна). Задача дивиться на копію в Program Files.
+        if first and FROZEN and not LITE and not admin_task_exists() and not self.cfg.get("admin_asked"):
+            self.cfg_set("admin_asked", True)
+            self.root.after(1200, lambda: (self.admin.set(True), self.toggle_admin()))
 
     def build(self):
         r = self.root
@@ -415,6 +460,10 @@ class App:
         self.code_label.configure(text=" ".join(k[i:i + 4] for i in range(0, len(k), 4)))
 
     # ---- ширма ----
+    def cfg_set(self, k, v):
+        self.cfg[k] = v
+        save_cfg(self.cfg)
+
     def save_hidden(self, hidden):
         self.cfg["stealth_hidden"] = hidden
         save_cfg(self.cfg)
@@ -427,17 +476,37 @@ class App:
             self.stealth_btn.configure(text="👀  Повернути все назад", bg="#2c3b2a", fg="#9be08a",
                                        activebackground="#3a4a38", activeforeground="#9be08a")
             n = len(st.hidden)
-            msg = f"Сховано вікон: {n}. Нові вікна цих програм теж ховаються." if n else \
-                "Ширма увімкнена, але жодної програми зі списку зараз не відкрито."
+            parts = [f"Сховано вікон: {n}" if n else "Відкритих програм зі списку немає"]
+            if self.desk.enabled:
+                parts.append(f"ярликів: {len(self.desk.hidden)}")
+            if self.tb.ready():
+                parts.append("панель: перемикаю…" if st.busy else "панель: робоча")
+            msg = ", ".join(parts) + "."
+            warn = []
             if st.failed:
-                msg += "\nНе вдалося сховати: " + ", ".join(sorted(st.failed)) + \
-                    " (запущено від адміністратора; постав галочку «Керувати й програмами від адміністратора»)."
-            self.stealth_info.configure(text=msg, fg="#e5a073" if st.failed else "#9be08a")
+                warn.append("Не вдалося сховати: " + ", ".join(sorted(st.failed)) +
+                            " (запущено від адміністратора). Постав галочку «Керувати й програмами від адміністратора».")
+            if self.desk.failed:
+                warn.append("Ярлики для всіх користувачів (потрібен адмін): " + ", ".join(self.desk.failed[:6]) + ".")
+            if self.tb.error:
+                warn.append("Панель не перемкнулась: " + self.tb.error[:80])
+            if warn:
+                msg += "\n" + "\n".join(warn)
+            self.stealth_info.configure(text=msg, fg="#e5a073" if warn else "#9be08a")
         else:
             self.stealth_btn.configure(text="🙈  Сховати зайве", bg="#2a2418", fg=ACC,
                                        activebackground="#3a3220", activeforeground=ACC)
             rules = ", ".join(st.rules) or "список порожній"
-            self.stealth_info.configure(text=f"Ховаю: {rules}", fg=DIM)
+            extra = []
+            if self.desk.enabled:
+                extra.append("ярлики, крім робочих")
+            if self.tb.ready():
+                extra.append("ігри з панелі задач")
+            text = f"Ховаю вікна: {rules}" + (("\nі ще: " + ", ".join(extra)) if extra else "")
+            if st.busy:
+                text = "Повертаю панель задач…"
+            self.stealth_info.configure(text=text, fg=DIM)
+
         if self.tray:
             try:
                 from PIL import Image
@@ -448,25 +517,59 @@ class App:
                 pass
 
     def edit_rules(self):
-        """Віконце зі списком: що саме ховати. Можна вписати слово або вибрати з відкритих програм."""
+        """Налаштування Ширми: три вкладки — програми (вікна), робочий стіл, панель задач."""
+        from tkinter import ttk
         from stealth import running_apps
+        import desktop
+        import taskbar
         w = tk.Toplevel(self.root)
         w.title("Що ховати")
         w.configure(bg=BG)
         w.resizable(False, False)
         w.transient(self.root)
-        tk.Label(w, text="Слово з назви програми або заголовка вікна,\nпо одному в рядку (наприклад, pokerstars):",
-                 bg=BG, fg=FG, font=("Segoe UI", 10), justify="left").pack(anchor="w", padx=14, pady=(12, 4))
-        txt = tk.Text(w, width=34, height=8, bg="#151820", fg=FG, insertbackground=FG, relief="flat",
-                      font=("Consolas", 11))
-        txt.pack(padx=14)
-        txt.insert("1.0", "\n".join(self.stealth.rules))
+        style = ttk.Style(w)
+        style.configure("H.TNotebook", background=BG, borderwidth=0)
+        style.configure("H.TNotebook.Tab", padding=(12, 5), font=("Segoe UI", 9))
+        nb = ttk.Notebook(w, style="H.TNotebook")
+        nb.pack(padx=10, pady=(10, 0))
 
-        tk.Label(w, text="Зараз відкриті програми (подвійний клік — додати):", bg=BG, fg=DIM,
-                 font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(10, 2))
-        lst = tk.Listbox(w, width=46, height=8, bg="#151820", fg=FG, relief="flat", font=("Segoe UI", 9),
+        def page(title):
+            f = tk.Frame(nb, bg=BG, padx=8, pady=8)
+            nb.add(f, text=title)
+            return f
+
+        def label(parent, text, fg=FG, size=10, **kw):
+            tk.Label(parent, text=text, bg=BG, fg=fg, font=("Segoe UI", size), justify="left",
+                     wraplength=380, **kw).pack(anchor="w", pady=(0, 4))
+
+        def check(parent, text, var):
+            tk.Checkbutton(parent, text=text, variable=var, bg=BG, fg=FG, selectcolor="#1f232b",
+                           activebackground=BG, activeforeground=FG, font=("Segoe UI", 10)).pack(anchor="w")
+
+        def button(parent, text, fn, side=None):
+            b = tk.Button(parent, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
+                          activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
+                          font=("Segoe UI", 9))
+            b.pack(side=side, padx=4, pady=2) if side else b.pack(anchor="w", pady=2)
+            return b
+
+        locked = self.stealth.active
+        if locked:
+            tk.Label(w, text="Ширма зараз увімкнена. Поверни все назад, щоб змінювати стіл і панель.",
+                     bg=BG, fg="#e5a073", font=("Segoe UI", 9)).pack(pady=(6, 0))
+
+        # ---- 1. програми (вікна) ----
+        p1 = page("Вікна програм")
+        label(p1, "Слово з назви програми або заголовка вікна, по одному в рядку\n"
+                  "(наприклад, pokerstars). Вікна зникають з екрана й панелі задач, програми працюють далі.")
+        txt = tk.Text(p1, width=40, height=7, bg="#151820", fg=FG, insertbackground=FG, relief="flat",
+                      font=("Consolas", 11))
+        txt.pack(anchor="w")
+        txt.insert("1.0", "\n".join(self.stealth.rules))
+        label(p1, "Зараз відкриті програми (подвійний клік — додати):", fg=DIM, size=9)
+        lst = tk.Listbox(p1, width=58, height=7, bg="#151820", fg=FG, relief="flat", font=("Segoe UI", 9),
                          selectbackground="#3a4150", activestyle="none")
-        lst.pack(padx=14)
+        lst.pack(anchor="w")
         apps = running_apps()
         for exe, title in apps:
             lst.insert("end", f"{exe}  ·  {title[:40]}")
@@ -483,20 +586,120 @@ class App:
                 txt.insert("1.0", (body + "\n" if body else "") + word)
         lst.bind("<Double-Button-1>", add)
 
+        # ---- 2. робочий стіл ----
+        p2 = page("Робочий стіл")
+        desk_on = tk.BooleanVar(value=self.desk.enabled)
+        check(p2, "Ховати ярлики на робочому столі", desk_on)
+        label(p2, "Познач галочкою те, що робоче: воно лишиться. Усе інше сховається, "
+                  "і нові ігри теж. Файли нікуди не переносяться.", fg=DIM, size=9)
+        if desktop.shows_hidden_files():
+            label(p2, "⚠ У Провіднику ввімкнено «Показувати приховані файли», тож сховані ярлики "
+                      "будуть напівпрозорими. Вимкни: Провідник → Вигляд → Показати → Приховані елементи.",
+                  fg="#e5a073", size=9)
+        box = tk.Frame(p2, bg="#151820")
+        box.pack(anchor="w", fill="x")
+        canvas = tk.Canvas(box, bg="#151820", highlightthickness=0, width=380, height=230)
+        sb = tk.Scrollbar(box, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg="#151820")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(-e.delta // 120, "units"))
+        keep_vars = {}
+        names = sorted({n for n, _ in desktop.items()} | set(self.desk.keep), key=str.lower)
+        first_time = "desk_keep" not in self.cfg
+        for n in names:
+            # перший раз пропонуємо сховати те, що схоже на ігри; далі — як людина зберегла
+            v = tk.BooleanVar(value=(not core.looks_like_game(n, self.stealth.rules)) if first_time
+                              else n in self.desk.keep)
+            keep_vars[n] = v
+            tk.Checkbutton(inner, text=n, variable=v, bg="#151820", fg=FG, selectcolor="#1f232b",
+                           activebackground="#151820", activeforeground=FG, anchor="w",
+                           font=("Segoe UI", 10)).pack(anchor="w", padx=6)
+        row2 = tk.Frame(p2, bg=BG)
+        row2.pack(anchor="w", pady=(6, 0))
+        button(row2, "Зняти всі", lambda: [v.set(False) for v in keep_vars.values()], side="left")
+        button(row2, "Позначити всі", lambda: [v.set(True) for v in keep_vars.values()], side="left")
+
+        # ---- 3. панель задач ----
+        p3 = page("Панель задач")
+        tb_on = tk.BooleanVar(value=self.tb.enabled)
+        check(p3, "Перемикати закріплені значки на панелі задач", tb_on)
+        label(p3, "Windows не дає програмам відкріплювати чужі значки, тож Handyman запам'ятовує "
+                  "два знімки панелі й перемикає їх. Під час перемикання Провідник перезапускається: "
+                  "панель блимне на 2–3 с, відкриті вікна Провідника закриються. Перед кожним "
+                  "перемиканням зберігається резервна копія.", fg=DIM, size=9)
+        label(p3, "Як налаштувати (один раз):\n"
+                  "1. Натисни «Запам'ятати повну».\n"
+                  "2. Відкріпи з панелі PokerStars, HM3 і все ігрове (правий клік → Відкріпити).\n"
+                  "3. Натисни «Запам'ятати робочу».\n"
+                  "4. Натисни «Повернути повну»: ігри повернуться на панель.", size=9)
+        status = tk.Label(p3, bg=BG, fg=ACC, font=("Segoe UI", 9), justify="left", wraplength=380)
+        status.pack(anchor="w", pady=4)
+
+        def show_status():
+            def desc(snap):
+                if not snap:
+                    return "ще не запам'ятована"
+                ns = taskbar.pinned_names(snap)
+                return f"{len(ns)} значків" + (f" ({', '.join(ns[:8])})" if ns else "")
+            st = f"Повна: {desc(self.tb.full)}\nРобоча: {desc(self.tb.work)}"
+            if self.tb.full and self.tb.work and taskbar.same(self.tb.full, self.tb.work):
+                st += "\n⚠ Знімки однакові: спершу відкріпи ігри, потім «Запам'ятати робочу»."
+            status.configure(text=st)
+
+        def remember(which):
+            snap = taskbar.capture()
+            if which == "full":
+                self.tb.full = snap
+                self.cfg_set("tb_full", snap)
+            else:
+                self.tb.work = snap
+                self.cfg_set("tb_work", snap)
+            show_status()
+
+        def restore_full():
+            if not self.tb.full:
+                return
+            threading.Thread(target=self.tb.show, daemon=True).start()
+
+        row3 = tk.Frame(p3, bg=BG)
+        row3.pack(anchor="w")
+        b1 = button(row3, "Запам'ятати повну", lambda: remember("full"), side="left")
+        b2 = button(row3, "Запам'ятати робочу", lambda: remember("work"), side="left")
+        b3 = button(row3, "Повернути повну", restore_full, side="left")
+        if locked:
+            for b in (b1, b2, b3):
+                b.configure(state="disabled")
+        show_status()
+
+        # ---- зберегти ----
         def save():
             rules = core.clean_rules(txt.get("1.0", "end").splitlines())
             self.cfg["stealth_rules"] = rules
-            save_cfg(self.cfg)
             self.stealth.set_rules(rules)
+            if not locked:
+                keep = [n for n, v in keep_vars.items() if v.get()]
+                self.desk.keep, self.desk.enabled = set(keep), desk_on.get()
+                self.cfg["desk_keep"], self.cfg["desk_on"] = keep, desk_on.get()
+                self.tb.enabled = tb_on.get()
+                self.cfg["tb_on"] = tb_on.get()
+            save_cfg(self.cfg)
             self.render_stealth()
+            canvas.unbind_all("<MouseWheel>")
             w.destroy()
 
+        def cancel():
+            canvas.unbind_all("<MouseWheel>")
+            w.destroy()
+        w.protocol("WM_DELETE_WINDOW", cancel)
         row = tk.Frame(w, bg=BG)
-        row.pack(pady=12)
-        for text, fn in (("Додати вибрану", add), ("Зберегти", save), ("Скасувати", w.destroy)):
-            tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
-                      activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
-                      font=("Segoe UI", 9)).pack(side="left", padx=4)
+        row.pack(pady=10)
+        button(row, "Додати вибрану програму", add, side="left")
+        button(row, "Зберегти", save, side="left")
+        button(row, "Скасувати", cancel, side="left")
 
     def toggle_admin(self):
         want = self.admin.get()
@@ -558,7 +761,7 @@ class App:
         self.root.after(300, lambda: self.root.attributes("-topmost", False))
 
     def shortcut(self):
-        make_shortcut(EXE)
+        make_shortcut(LAUNCH_EXE)
         messagebox.showinfo(APP, f"Ярлик «{APP}» тепер на робочому столі.")
 
     def rekey(self):
@@ -573,7 +776,9 @@ class App:
     def quit(self):
         try:
             if self.stealth:
-                self.stealth.set(False)     # ніколи не лишаємо програми невидимими
+                self.stealth.set(False, wait=True)   # ніколи не лишаємо нічого схованим
+                while self.stealth.busy:
+                    time.sleep(0.1)
         except Exception:
             pass
         try:
@@ -673,7 +878,9 @@ def selftest(out_path):
     ok = probe.got == [["move", 3, 4], ["key", "alt+tab"]]
     if not LITE:
         report["stealth"] = st = selftest_stealth()
-        ok = ok and st.get("ok", False)
+        report["desktop"] = dt = selftest_desktop()
+        report["taskbar"] = tb = selftest_taskbar()
+        ok = ok and st.get("ok", False) and dt.get("ok", False) and tb.get("ok", False)
     report["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)
@@ -718,6 +925,69 @@ def selftest_stealth():
     return rep
 
 
+def selftest_desktop():
+    """Ширма для столу на тимчасовій папці: ховає все, крім «робочого», і повертає."""
+    import tempfile
+    import desktop
+    rep = {}
+    try:
+        d = tempfile.mkdtemp()
+        for n in ("Work.lnk", "Game.lnk", "Hearthstone.url", "desktop.ini"):
+            open(os.path.join(d, n), "w").close()
+        saved = []
+        cur = desktop.DesktopCurtain(["Work"], True, save=lambda h: saved.__setitem__(slice(None), h), dirs=[d])
+        rep["items"] = [n for n, _ in desktop.items([d])]
+        cur.hide()
+        rep["visible_while_hidden"] = [n for n, _ in desktop.items([d])]
+        rep["saved"] = len(saved)
+        cur2 = desktop.DesktopCurtain(["Work"], True, saved=list(saved), dirs=[d])   # як після збою
+        rep["visible_after"] = [n for n, _ in desktop.items([d])]
+        rep["desktop_dirs"] = desktop.desktop_dirs()
+        rep["ok"] = (rep["items"] == ["Game", "Hearthstone", "Work"] and rep["visible_while_hidden"] == ["Work"]
+                     and rep["saved"] == 2 and rep["visible_after"] == rep["items"] and not cur2.hidden
+                     and bool(rep["desktop_dirs"]))
+    except Exception as e:
+        rep["error"] = repr(e)
+        rep["ok"] = False
+    return rep
+
+
+def selftest_taskbar():
+    """Знімки панелі: справжній запис у реєстр і папку закріплень + перезапуск Провідника."""
+    import tempfile
+    import taskbar
+    rep = {}
+    try:
+        orig = taskbar.capture()
+        rep["pins"] = taskbar.pinned_names(orig)
+        work = json.loads(json.dumps(orig))
+        work["values"].append(["HandymanSelftest", 1, "x"])     # 1 = REG_SZ
+        swapped = []
+        home = tempfile.mkdtemp()
+        cur = taskbar.TaskbarCurtain(home, orig, work, True, set_swapped=swapped.append)
+        rep["explorer_before"] = taskbar.explorer_running()
+        cur.hide()
+        rep["hide_error"] = cur.error
+        rep["after_hide_has_test_value"] = any(v[0] == "HandymanSelftest" for v in taskbar.capture()["values"])
+        for _ in range(30):
+            if taskbar.explorer_running():
+                break
+            time.sleep(0.3)
+        rep["explorer_after_restart"] = taskbar.explorer_running()
+        cur.show()
+        rep["restored"] = taskbar.same(taskbar.capture(), orig)
+        rep["backups"] = len(os.listdir(os.path.join(home, "backups")))
+        rep["swapped"] = swapped
+        rep["error"] = cur.error
+        rep["ok"] = (rep["after_hide_has_test_value"] and rep["restored"] and rep["backups"] == 2
+                     and swapped == [True, False] and not cur.error
+                     and (rep["explorer_after_restart"] or not rep["explorer_before"]))
+    except Exception as e:
+        rep["error"] = repr(e)
+        rep["ok"] = False
+    return rep
+
+
 def probe_window(title):
     r = tk.Tk()
     r.title(title)
@@ -739,7 +1009,7 @@ def main():
     if args[:1] == ["--selftest"]:
         selftest(args[1] if len(args) > 1 else "selftest.json")
         return
-    if self_install():
+    if "--elevated" not in args and self_install():
         return
     if ask_running("show"):          # вже запущено — просто показуємо вікно
         return

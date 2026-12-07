@@ -142,6 +142,17 @@ def stealth_match(rules, exe, title):
     return False
 
 
+GAME_HINTS = ["game", "launcher", "steam", "poker", "hearthstone", "exile", "kings", "hm3", "heroes",
+              "paradox", "epic", "battle.net", "riot", "league of legends", "dota", "counter-strike",
+              "minecraft", "warcraft", "diablo", "civilization", "stellaris", "europa", "hota", "gog"]
+
+
+def looks_like_game(name, rules=()):
+    """Підказка для першого налаштування робочого столу: що, схоже, варто сховати."""
+    n = (name or "").lower()
+    return any(h in n for h in list(GAME_HINTS) + [r for r in rules if len(r) > 2])
+
+
 def clamp(v, lim):
     return max(-lim, min(lim, int(v)))
 
