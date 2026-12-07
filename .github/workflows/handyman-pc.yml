@@ -66,6 +66,20 @@ jobs:
           if (-not $r.lite -or $r.ipc_port -ne 47652 -or $r.home -notlike '*\SofaRemote' -or $r.pair_url -notlike '*/destiny/sofa/#k=*') { throw 'Sofa Remote edition settings are wrong' }
           if ($r.stealth) { throw 'Sofa Remote lite must not include stealth' }
 
+      - name: Respawn test (relaunching itself must not reuse the dead _MEI folder)
+        shell: pwsh
+        run: |
+          foreach ($exe in @('dist\Handyman.exe', 'dist\SofaRemoteLite\SofaRemote.exe')) {
+            $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+            $p = Start-Process -FilePath $exe -ArgumentList '--respawn-test' -PassThru
+            $p.WaitForExit(60000) | Out-Null
+            Start-Sleep -Seconds 10
+            $alive = Get-Process $name -ErrorAction SilentlyContinue
+            "${name}: respawned copy alive = $([bool]$alive)"
+            Get-Process $name -ErrorAction SilentlyContinue | Stop-Process -Force
+            if (-not $alive) { throw "$name could not relaunch itself (Failed to load Python DLL?)" }
+          }
+
       - name: Upgrade test (Sofa Remote → Handyman keeps the pairing key and autostart)
         shell: pwsh
         run: |

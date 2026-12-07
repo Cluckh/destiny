@@ -339,6 +339,15 @@ def relaunch_elevated():
     return admin_task_run()
 
 
+def respawn_later(*args):
+    """Запускає нову копію себе за 2 секунди (коли ця вже закриється)."""
+    exe = EXE.replace("'", "''")
+    tail = "".join(" '" + a.replace("'", "''") + "'" for a in args)
+    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+                      f"Start-Sleep -Seconds 2; & '{exe}'{tail}"],
+                     creationflags=NO_WINDOW, close_fds=True)
+
+
 # ---------- вікно ----------
 class App:
     def __init__(self, hidden, first=False):
@@ -720,10 +729,7 @@ class App:
 
     def restart_elevated(self):
         """Закриваємось і за 2 секунди запускаємось знову, вже через задачу з правами."""
-        exe = EXE.replace("'", "''")
-        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-                          f"Start-Sleep -Seconds 2; & '{exe}'"],
-                         creationflags=NO_WINDOW, close_fds=True)
+        respawn_later()
         self.quit()
 
     def copy_link(self):
@@ -1001,6 +1007,9 @@ def main():
     if sys.platform != "win32":
         sys.exit(f"{APP} працює тільки на Windows.")
     args = sys.argv[1:]
+    if args[:1] == ["--respawn-test"]:      # для CI: перезапуск себе, як після «права адміна»
+        respawn_later("--probe-window", "RespawnProbe")
+        return
     if args[:1] == ["--probe-window"]:
         probe_window(args[1] if len(args) > 1 else "probe")
         return
