@@ -1,12 +1,16 @@
 // Handyman (раніше Sofa Remote): оболонка пульта з вкладками.
 // Щоб додати пульт для нової гри: створи tabs/<гра>.js за зразком tabs/brante.js
 // і допиши його в масив TABS нижче. Більше нічого міняти не треба.
+// Цей самий файл працює і для полегшеного Sofa Remote (/sofa/, <html data-edition="sofalite">):
+// там лише вкладка «Загальне» і немає ширми.
 import { Link, normalizeKey } from './link.js';
 import { h, store } from './pad.js';
 import general from './tabs/general.js';
 import brante from './tabs/brante.js';
 
-const TABS = [general, brante];
+const LITE = document.documentElement.dataset.edition === 'sofalite';
+const APP = LITE ? 'Sofa Remote' : 'Handyman';
+const TABS = LITE ? [general] : [general, brante];
 
 const $ = (id) => document.getElementById(id);
 
@@ -51,7 +55,7 @@ async function start() {
   const link = await new Link(key, {
     onConn: ({ net, pc }) => {
       dot.className = !net ? 'off' : pc && pc.on ? 'ok' : 'wait';
-      dot.title = !net ? 'Немає інтернету' : pc && pc.on ? `ПК ${pc.host || ''} на зв'язку` : 'Чекаю на ПК: запусти Handyman';
+      dot.title = !net ? 'Немає інтернету' : pc && pc.on ? `ПК ${pc.host || ''} на зв'язку` : `Чекаю на ПК: запусти ${APP}`;
       $('pc-name').textContent = pc && pc.on ? pc.host || 'ПК' : net ? 'ПК не запущено' : 'немає мережі';
     },
     onState: (st) => stateFns.forEach((fn) => fn(st)),
@@ -78,6 +82,14 @@ async function start() {
     for (const b of bar.children) b.classList.toggle('on', b.dataset.id === id);
   }
   select(current);
+  bar.hidden = TABS.length < 2;     // одна вкладка — не показуємо перемикач
+  $('title').hidden = !bar.hidden;
+  if (LITE) {
+    $('hide').remove();
+    $('main').hidden = false;
+    wireUnpair();
+    return;
+  }
 
   // ---- ширма: одним натиском ховає ігри, PokerStars і т. д. перед демонстрацією екрана ----
   const hide = $('hide');
@@ -94,12 +106,16 @@ async function start() {
     link.send({ a: 'stealth', on: hidden });
   };
 
+  wireUnpair();
+  $('main').hidden = false;
+}
+
+function wireUnpair() {
   $('unpair').onclick = () => {
     if (!confirm('Відв\'язати цей телефон від ПК? Потім треба буде знову відсканувати QR.')) return;
     store.set('key', '');
     location.replace(location.pathname + location.search);
   };
-  $('main').hidden = false;
 }
 
 start();

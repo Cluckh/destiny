@@ -1,0 +1,9 @@
+{
+  "lite": true,
+  "app": "Sofa Remote",
+  "slug": "SofaRemote",
+  "shortcut": "Sofa Remote",
+  "ipc_port": 47652,
+  "legacy_ipc_port": 47651,
+  "page_url": "https://cluckh.github.io/destiny/sofa/"
+}
