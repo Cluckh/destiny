@@ -2,3 +2,4 @@ paho-mqtt==2.1.0
 qrcode==8.0
 pillow==11.1.0
 pystray==0.19.5
+cryptography==44.0.0

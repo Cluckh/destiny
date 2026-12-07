@@ -1,7 +1,7 @@
 // Зв'язок телефона з ПК через публічні MQTT-брокери.
-// Кожна команда підписується HMAC-SHA256 секретним ключем із QR-коду на ПК,
-// тож навіть якщо хтось підгляне топік, керувати твоєю мишкою він не зможе.
-// Сам ключ у мережу не потрапляє ніколи.
+// Кожне повідомлення шифрується AES-256-GCM ключем із QR-коду на ПК: брокер і
+// будь-хто, хто підслуховує, бачать лише шум і не можуть ні прочитати набраний
+// текст, ні підробити команду. Сам ключ у мережу не потрапляє ніколи.
 
 const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
 const enc = new TextEncoder();
@@ -49,7 +49,10 @@ export class Link {
 
   async init() {
     const raw = b64uDecode(this.key);
-    this.hkey = await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+    const hkey = await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    // окремий ключ для AES-256-GCM, виведений так само, як на ПК (core.enc_key)
+    const ek = await crypto.subtle.sign('HMAC', hkey, enc.encode('sofa-enc-v2'));
+    this.ekey = await crypto.subtle.importKey('raw', ek, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
     const pre = enc.encode('sofa-room:');
     const buf = new Uint8Array(pre.length + raw.length);
     buf.set(pre);
@@ -90,9 +93,9 @@ export class Link {
   async gotState(c, payload) {
     try {
       const env = JSON.parse(new TextDecoder().decode(payload));
-      const ok = await crypto.subtle.verify('HMAC', this.hkey, hexToBytes(env.h), enc.encode(env.p));
-      if (!ok) return;
-      const st = JSON.parse(env.p);
+      const plain = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64uDecode(env.i), additionalData: enc.encode('state') }, this.ekey, b64uDecode(env.d));
+      const st = JSON.parse(new TextDecoder().decode(plain));
       this.pcState.set(c, st);
       this.report();
     } catch (e) { /* чуже або бите повідомлення — ігноруємо */ }
@@ -148,14 +151,15 @@ export class Link {
     this.chain = this.chain.then(async () => {
       const c = this.target();
       if (!c) return;
-      const h = hex(await crypto.subtle.sign('HMAC', this.hkey, enc.encode(p)));
-      c.publish(this.cmdTopic, JSON.stringify({ p, h }), { qos: 0 });
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const d = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode('cmd') }, this.ekey, enc.encode(p));
+      c.publish(this.cmdTopic, JSON.stringify({ v: 2, i: b64uEncode(iv), d: b64uEncode(new Uint8Array(d)) }), { qos: 0 });
     }).catch(() => {});
   }
 }
 
-function hexToBytes(h) {
-  const out = new Uint8Array(h.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
-  return out;
+function b64uEncode(bytes) {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }

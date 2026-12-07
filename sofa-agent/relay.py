@@ -43,7 +43,8 @@ class Relay:
         mag = bool(online and self.inp.mag_on())
         hide = bool(online and self.stealth is not None and self.stealth.active)
         return core.envelope(self.key, {"t": int(time.time() * 1000), "on": online, "mag": mag,
-                                        "hide": hide, "v": core.VERSION, "host": self.host})
+                                        "hide": hide, "v": core.VERSION, "host": self.host},
+                             "state")
 
     def publish_state(self):
         payload = self.state_payload()
