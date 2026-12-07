@@ -377,11 +377,16 @@ class App:
             if "stealth_rules" not in self.cfg:
                 self.cfg["stealth_rules"] = list(core.DEFAULT_STEALTH_RULES)
             from desktop import DesktopCurtain
+            from taskbar import TaskbarCurtain
             self.desk = DesktopCurtain(self.cfg.get("desk_hide", []), saved=self.cfg.get("desk_hidden"),
                                        save=lambda h: self.cfg_set("desk_hidden", h))
+            self.tb = TaskbarCurtain(HOME, self.cfg.get("tb_full"), self.cfg.get("tb_work"),
+                                     bool(self.cfg.get("tb_on")), bool(self.cfg.get("tb_swapped")),
+                                     set_swapped=lambda on: self.cfg_set("tb_swapped", on),
+                                     set_full=lambda snap: self.cfg_set("tb_full", snap))
             self.stealth = Stealth(self.cfg["stealth_rules"], on_change=lambda: self.q.put("stealth"),
                                    saved=self.cfg.get("stealth_hidden"), save=self.save_hidden,
-                                   extras=[self.desk])
+                                   extras=[self.desk, self.tb])
             self.hotkey_ok = hotkey_thread(lambda: self.q.put("toggle_stealth"))
 
         self.root = tk.Tk()
@@ -440,7 +445,8 @@ class App:
         self.stealth_info.pack(pady=(2, 4))
         row = tk.Frame(box, bg="#171a20")
         row.pack()
-        for text, fn in (("🖱 Вибрати ярлики на столі", self.pick_desktop), ("Вікна програм…", self.edit_rules)):
+        for text, fn in (("🖱 Ярлики на столі", self.pick_desktop), ("📌 Панель задач", self.pick_taskbar),
+                         ("Вікна програм…", self.edit_rules)):
             tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
                       activebackground="#3a4150", activeforeground=FG, padx=10, pady=2,
                       font=("Segoe UI", 9)).pack(side="left", padx=3)
@@ -495,6 +501,8 @@ class App:
                                        activebackground="#3a4a38", activeforeground="#9be08a")
             n = len(st.hidden)
             parts = [f"Сховано вікон: {n}", f"ярликів: {len(self.desk.hidden)}"]
+            if self.tb.ready():
+                parts.append("панель: перемикаю…" if st.busy else "панель: робоча")
             msg = ", ".join(parts) + "."
             warn = []
             if st.failed:
@@ -503,6 +511,8 @@ class App:
             if self.desk.failed:
                 warn.append("Ці ярлики спільні для всіх користувачів, їх ховає лише режим адміна: " +
                             ", ".join(self.desk.failed[:6]) + ".")
+            if self.tb.error:
+                warn.append("Панель не перемкнулась: " + self.tb.error[:80])
             if warn:
                 msg += "\n" + "\n".join(warn)
             self.stealth_info.configure(text=msg, fg="#e5a073" if warn else "#9be08a")
@@ -513,7 +523,12 @@ class App:
             names = sorted(self.desk.names, key=str.lower)
             desk = (f"Ярлики ({len(names)}): " + ", ".join(names[:6]) + ("…" if len(names) > 6 else "")) if names \
                 else "Ярлики ще не вибрані: натисни «Вибрати ярлики на столі»."
-            self.stealth_info.configure(text=f"Вікна: {rules}\n{desk}", fg=DIM)
+            tb = "Панель задач: " + ("ховаю " + ", ".join(self.tb_hidden_names()) if self.tb.ready()
+                                     else "не налаштована (експериментально)")
+            text = f"Вікна: {rules}\n{desk}\n{tb}"
+            if st.busy:
+                text = "Повертаю панель задач…"
+            self.stealth_info.configure(text=text, fg=DIM)
 
         if self.tray:
             try:
@@ -575,6 +590,77 @@ class App:
                       activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
                       font=("Segoe UI", 9)).pack(side="left", padx=4)
 
+
+    def tb_hidden_names(self):
+        import taskbar
+        if not (self.tb.full and self.tb.work):
+            return []
+        return sorted(set(taskbar.pinned_names(self.tb.full)) - set(taskbar.pinned_names(self.tb.work)))
+
+    def pick_taskbar(self):
+        """Експериментально: людина сама відкріплює значки, ми запам'ятовуємо панель «до» і «після»
+        і далі перемикаємо ці два знімки з перезапуском Провідника."""
+        import taskbar
+        if self.stealth.active:
+            messagebox.showinfo(APP, "Спершу поверни все назад.")
+            return
+        w = tk.Toplevel(self.root)
+        w.title("Панель задач (експериментально)")
+        w.configure(bg=BG)
+        w.resizable(False, False)
+        w.attributes("-topmost", True)
+        full = taskbar.capture()
+        txt = ("1. Зараз відкріпи з панелі задач значки, які треба ховати: правий клік → "
+               "«Відкріпити від панелі завдань».\n"
+               "2. Натисни «Готово». Handyman запам'ятає панель без них і одразу поверне їх назад.\n\n"
+               "⚠ Це експеримент. Windows 11 не дає програмам ховати чужі значки, тож Ширма "
+               "перезапускає Провідник з іншим знімком панелі. Що може піти не так:\n"
+               "• панель блимає 2–3 с, відкриті вікна Провідника (папки) закриваються;\n"
+               "• після оновлення Windows може ігнорувати знімок: значки просто не зникнуть;\n"
+               "• у гіршому разі значки змішаються. Тоді «Відновити з копії»: перед кожним "
+               "перемиканням панель зберігається.")
+        tk.Label(w, text=txt, bg=BG, fg=FG, font=("Segoe UI", 10), justify="left",
+                 wraplength=420).pack(anchor="w", padx=14, pady=(12, 6))
+        if self.tb.ready():
+            tk.Label(w, text="Зараз ховаю: " + ", ".join(self.tb_hidden_names()), bg=BG, fg=ACC,
+                     font=("Segoe UI", 9), wraplength=420, justify="left").pack(anchor="w", padx=14)
+
+        def done():
+            work = taskbar.capture()
+            gone = sorted(set(taskbar.pinned_names(full)) - set(taskbar.pinned_names(work)))
+            if taskbar.same(full, work):
+                messagebox.showinfo(APP, "Панель не змінилась. Спершу відкріпи значки, потім «Готово».", parent=w)
+                return
+            self.tb.full, self.tb.work, self.tb.enabled = full, work, True
+            self.cfg_set("tb_full", full)
+            self.cfg_set("tb_work", work)
+            self.cfg_set("tb_on", True)
+            w.destroy()
+            self.render_stealth()
+            messagebox.showinfo(APP, "Запам'ятав. Ховатиму: " + (", ".join(gone) or "відкріплені значки") +
+                                ".\n\nЗараз поверну їх на панель (Провідник перезапуститься).")
+            threading.Thread(target=self.tb.show, daemon=True).start()
+
+        def off():
+            self.tb.enabled = False
+            self.cfg_set("tb_on", False)
+            w.destroy()
+            self.render_stealth()
+
+        def restore():
+            if not messagebox.askyesno(APP, "Повернути панель з останньої резервної копії?\n"
+                                            "Провідник перезапуститься.", parent=w):
+                return
+            threading.Thread(target=self.tb.restore_backup, daemon=True).start()
+            w.destroy()
+
+        row = tk.Frame(w, bg=BG)
+        row.pack(pady=10)
+        for text, fn in (("Готово", done), ("Вимкнути для панелі", off), ("Відновити з копії", restore),
+                         ("Скасувати", w.destroy)):
+            tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
+                      activebackground="#3a4150", activeforeground=FG, padx=8, pady=4,
+                      font=("Segoe UI", 9)).pack(side="left", padx=3)
 
     def pick_desktop(self):
         """Вибір кліками: людина виділяє ярлики прямо на робочому столі, ми читаємо виділення."""
@@ -832,7 +918,8 @@ def selftest(out_path):
         report["stealth"] = st = selftest_stealth()
         report["desktop"] = dt = selftest_desktop()
         report["desk_pick"] = dp = selftest_desk_pick()
-        ok = ok and st.get("ok", False) and dt.get("ok", False) and dp.get("ok", False)
+        report["taskbar"] = tb = selftest_taskbar()
+        ok = ok and st.get("ok", False) and dt.get("ok", False) and dp.get("ok", False) and tb.get("ok", False)
     report["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)
@@ -944,6 +1031,42 @@ def selftest_desk_pick():
                 os.remove(p)
             except OSError:
                 pass
+    return rep
+
+
+def selftest_taskbar():
+    """Знімки панелі: справжній запис у реєстр і папку закріплень + перезапуск Провідника."""
+    import tempfile
+    import taskbar
+    rep = {}
+    try:
+        orig = taskbar.capture()
+        rep["pins"] = taskbar.pinned_names(orig)
+        work = json.loads(json.dumps(orig))
+        work["values"].append(["HandymanSelftest", 1, "x"])     # 1 = REG_SZ
+        swapped = []
+        home = tempfile.mkdtemp()
+        cur = taskbar.TaskbarCurtain(home, orig, work, True, set_swapped=swapped.append)
+        rep["explorer_before"] = taskbar.explorer_running()
+        cur.hide()
+        rep["hide_error"] = cur.error
+        rep["after_hide_has_test_value"] = any(v[0] == "HandymanSelftest" for v in taskbar.capture()["values"])
+        for _ in range(30):
+            if taskbar.explorer_running():
+                break
+            time.sleep(0.3)
+        rep["explorer_after_restart"] = taskbar.explorer_running()
+        cur.show()
+        rep["restored"] = taskbar.same(taskbar.capture(), orig)
+        rep["backups"] = len(os.listdir(os.path.join(home, "backups")))
+        rep["swapped"] = swapped
+        rep["error"] = cur.error
+        rep["ok"] = (rep["after_hide_has_test_value"] and rep["restored"] and rep["backups"] == 2
+                     and swapped == [True, False] and not cur.error
+                     and (rep["explorer_after_restart"] or not rep["explorer_before"]))
+    except Exception as e:
+        rep["error"] = repr(e)
+        rep["ok"] = False
     return rep
 
 
