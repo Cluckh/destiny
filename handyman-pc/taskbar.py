@@ -44,10 +44,15 @@ def capture():
     if os.path.isdir(PINS_DIR):
         for n in os.listdir(PINS_DIR):
             p = os.path.join(PINS_DIR, n)
-            if os.path.isfile(p):
+            if os.path.isfile(p) and is_pin(n):
                 with open(p, "rb") as f:
                     links[n] = base64.b64encode(f.read()).decode()
     return {"t": int(time.time()), "values": values, "links": links}
+
+
+def is_pin(name):
+    """Лише ярлики; desktop.ini та інші службові файли не чіпаємо (вони захищені)."""
+    return os.path.splitext(name)[1].lower() in (".lnk", ".url")
 
 
 def pinned_names(snap):
@@ -80,7 +85,7 @@ def _write(snap):
     os.makedirs(PINS_DIR, exist_ok=True)
     for n in os.listdir(PINS_DIR):
         p = os.path.join(PINS_DIR, n)
-        if os.path.isfile(p) and n not in snap["links"]:
+        if os.path.isfile(p) and is_pin(n) and n not in snap["links"]:
             os.remove(p)
     for n, b in snap["links"].items():
         with open(os.path.join(PINS_DIR, n), "wb") as f:
@@ -106,7 +111,13 @@ def apply(snap, restart=True):
         if not explorer_running():
             break
         time.sleep(0.1)
-    _write(snap)
+    try:
+        _write(snap)
+    finally:
+        _ensure_explorer()
+
+
+def _ensure_explorer():
     for _ in range(50):          # до ~7 с чекаємо, поки Windows підніме Провідник сама
         time.sleep(0.15)
         if explorer_running():
