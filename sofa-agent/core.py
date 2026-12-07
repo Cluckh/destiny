@@ -1,13 +1,16 @@
 """
-Протокол Sofa Remote: ключ, кімната, підпис і перевірка команд, розбір команд.
+Протокол Sofa Remote: ключ, кімната, шифрування і перевірка команд, розбір команд.
 Тут немає нічого від Windows, тому цей файл можна тестувати будь-де.
 
 Як це працює:
   * ПК генерує секретний ключ (16 байт) і показує його в QR-коді.
   * Назва кімнати (MQTT-топіка) виводиться з ключа, тож телефон знає її сам.
-  * Кожна команда з телефона підписана HMAC-SHA256 цим ключем і має лічильник
-    та час. Чужі, старі або повторені повідомлення ПК просто ігнорує.
-  * Сам ключ ніколи не йде в мережу: лише підписи.
+  * Кожне повідомлення зашифроване AES-256-GCM ключем, виведеним із цього ключа:
+    брокер і сторонні бачать лише шум (ні тексту, ні клавіш, ні назви ПК).
+    GCM заодно гарантує, що повідомлення не підроблене і не змінене.
+  * Команди мають лічильник і час. Старі або повторені повідомлення ПК ігнорує,
+    зокрема й ті, що були надіслані до його перезапуску.
+  * Сам ключ ніколи не йде в мережу. З'єднання з брокерами — через TLS.
 """
 import base64
 import hashlib
@@ -16,11 +19,12 @@ import json
 import secrets
 import time
 
-VERSION = "2.1"
+VERSION = "2.2"
 # ПК тримає з'єднання з обома брокерами одразу; телефон бере той, що відповів першим.
 BROKERS = [("broker.hivemq.com", 8883), ("broker.emqx.io", 8883)]
 PAGE_URL = "https://cluckh.github.io/destiny/sofa/"
-MAX_SKEW_MS = 90_000      # допустима різниця годинників телефона і ПК
+MAX_SKEW_MS = 60_000      # допустима різниця годинників телефона і ПК
+BOOT_GRACE_MS = 5_000
 MAX_SESSIONS = 64
 
 
@@ -49,36 +53,54 @@ def pair_url(key: str) -> str:
     return f"{PAGE_URL}#k={key}"
 
 
-def sign(key: str, payload: str) -> str:
-    return hmac.new(unb64u(key), payload.encode(), hashlib.sha256).hexdigest()
+
+def enc_key(key: str) -> bytes:
+    """Окремий ключ для шифрування, виведений із ключа з QR."""
+    return hmac.new(unb64u(key), b"sofa-enc-v2", hashlib.sha256).digest()
 
 
-def envelope(key: str, obj: dict) -> str:
-    p = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-    return json.dumps({"p": p, "h": sign(key, p)}, separators=(",", ":"), ensure_ascii=False)
+def envelope(key: str, obj: dict, kind: str = "cmd") -> str:
+    """Шифрує повідомлення AES-256-GCM. Брокер і всі, хто підслуховує топік,
+    бачать лише шум; змінене або чуже повідомлення не розшифрується.
+    kind ("cmd" / "state") вшитий у шифр, тож стан не можна видати за команду."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    p = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode()
+    iv = secrets.token_bytes(12)
+    d = AESGCM(enc_key(key)).encrypt(iv, p, kind.encode())
+    return json.dumps({"v": 2, "i": b64u(iv), "d": b64u(d)}, separators=(",", ":"))
+
+
+def unseal(key: str, raw, kind: str = "cmd"):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    try:
+        env = json.loads(raw)
+        iv, d = unb64u(env["i"]), unb64u(env["d"])
+        if len(iv) != 12:
+            return None
+        return json.loads(AESGCM(enc_key(key)).decrypt(iv, d, kind.encode()))
+    except (ValueError, KeyError, TypeError, InvalidTag):
+        return None
 
 
 class Verifier:
-    """Перевіряє підпис, свіжість і порядок команд (захист від повторів)."""
+    """Розшифровує команди й перевіряє свіжість і порядок (захист від повторів)."""
 
     def __init__(self, key: str):
         self.key = key
         self.last = {}  # id сесії телефона -> останній лічильник
+        # після перезапуску ПК лічильники забуваються, тож команди, підписані
+        # до запуску, не приймаємо взагалі — так їх не можна «програти» повторно
+        self.boot_ms = int(time.time() * 1000) - BOOT_GRACE_MS
 
     def open(self, raw: bytes, now_ms=None):
+        msg = unseal(self.key, raw, "cmd")
         try:
-            env = json.loads(raw)
-            p, h = env["p"], env["h"]
-            if not isinstance(p, str) or not isinstance(h, str):
-                return None
-            if not hmac.compare_digest(sign(self.key, p), h):
-                return None
-            msg = json.loads(p)
-            sid, n, t, cmds = msg["s"], int(msg["n"]), int(msg["t"]), msg["c"]
-        except (ValueError, KeyError, TypeError):
+            sid, n, t, cmds = str(msg["s"]), int(msg["n"]), int(msg["t"]), msg["c"]
+        except (KeyError, TypeError, ValueError):
             return None
         now = int(time.time() * 1000) if now_ms is None else now_ms
-        if abs(now - t) > MAX_SKEW_MS:
+        if abs(now - t) > MAX_SKEW_MS or t < self.boot_ms:
             return None
         if n <= self.last.get(sid, -1):
             return None
