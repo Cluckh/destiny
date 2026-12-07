@@ -1,11 +1,9 @@
 # Збирає Handyman.exe для Windows, перевіряє його наскрізним самотестом
 # і (з гілки main) кладе в реліз «handyman-latest». Посилання для завантаження не змінюється:
 # https://github.com/Cluckh/destiny/releases/download/handyman-latest/Handyman.exe
-# Той самий файл під старою назвою SofaRemote.exe іде і в старий реліз «sofa-latest»,
-# щоб старі посилання теж давали свіжу версію.
-# Поруч збирається полегшений «Пульт» (Pult.exe: лише вкладка «Загальне», без ширми,
-# своя папка й свій ключ) і кладеться в реліз «pult-latest»:
-# https://github.com/Cluckh/destiny/releases/download/pult-latest/Pult.exe
+# Поруч збирається полегшений Sofa Remote (SofaRemote.exe: лише вкладка «Загальне», без ширми,
+# оновлює старий Sofa Remote на місці) і кладеться в реліз «sofa-latest»:
+# https://github.com/Cluckh/destiny/releases/download/sofa-latest/SofaRemote.exe
 name: Handyman (Windows exe)
 
 on:
@@ -43,11 +41,12 @@ jobs:
           --add-data "icon.png;." --add-data "icon-gray.png;." --add-data "icon.ico;."
           handyman.py
 
-      - name: Build Pult.exe (light edition)
+      - name: Build SofaRemote.exe (light edition)
         run: >
-          pyinstaller --noconfirm --onefile --noconsole --name Pult
-          --icon pult/icon.ico --hidden-import pystray._win32
-          --add-data "pult/icon.png;." --add-data "pult/icon.ico;." --add-data "pult/edition.json;."
+          pyinstaller --noconfirm --onefile --noconsole --name SofaRemote
+          --distpath dist/SofaRemoteLite --workpath build/SofaRemoteLite
+          --icon sofa/icon.ico --hidden-import pystray._win32
+          --add-data "sofa/icon.png;." --add-data "sofa/icon.ico;." --add-data "sofa/edition.json;."
           handyman.py
 
       - name: Self-test (real broker, signed command round-trip, stealth)
@@ -57,15 +56,15 @@ jobs:
           Get-Content selftest.json
           if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
 
-      - name: Self-test Pult.exe (own folder/port/page, no stealth)
+      - name: "Self-test SofaRemote.exe (lite, own port, /sofa/ page, no stealth)"
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist\Pult.exe -ArgumentList '--selftest', "$PWD\selftest-pult.json" -Wait -PassThru
-          Get-Content selftest-pult.json
-          if ($p.ExitCode -ne 0) { throw "Pult selftest failed with exit code $($p.ExitCode)" }
-          $r = Get-Content selftest-pult.json -Raw | ConvertFrom-Json
-          if (-not $r.lite -or $r.ipc_port -ne 47652 -or $r.home -notlike '*\Pult' -or $r.pair_url -notlike '*/destiny/pult/#k=*') { throw 'Pult edition settings are wrong' }
-          if ($r.stealth) { throw 'Pult must not include stealth' }
+          $p = Start-Process -FilePath dist\SofaRemoteLite\SofaRemote.exe -ArgumentList '--selftest', "$PWD\selftest-sofa.json" -Wait -PassThru
+          Get-Content selftest-sofa.json
+          if ($p.ExitCode -ne 0) { throw "Sofa Remote selftest failed with exit code $($p.ExitCode)" }
+          $r = Get-Content selftest-sofa.json -Raw | ConvertFrom-Json
+          if (-not $r.lite -or $r.ipc_port -ne 47652 -or $r.home -notlike '*\SofaRemote' -or $r.pair_url -notlike '*/destiny/sofa/#k=*') { throw 'Sofa Remote edition settings are wrong' }
+          if ($r.stealth) { throw 'Sofa Remote lite must not include stealth' }
 
       - name: Upgrade test (Sofa Remote → Handyman keeps the pairing key and autostart)
         shell: pwsh
@@ -91,22 +90,55 @@ jobs:
           if (Test-Path (Join-Path $la 'SofaRemote')) { throw 'old folder left behind' }
           Remove-ItemProperty -Path $run -Name Handyman -ErrorAction SilentlyContinue
 
-      - name: Side-by-side test (Pult does not touch Handyman / Sofa Remote)
+      - name: Side-by-side test (Sofa Remote lite updates old Sofa Remote; Handyman leaves it alone)
         shell: pwsh
         run: |
           $la = Join-Path $env:RUNNER_TEMP 'la2'
           New-Item -ItemType Directory -Force (Join-Path $la 'SofaRemote') | Out-Null
-          '{"key": "BBBBBBBBBBBBBBBBBBBBBB"}' | Set-Content -Encoding utf8 (Join-Path $la 'SofaRemote\config.json')
+          '{"key": "BBBBBBBBBBBBBBBBBBBBBB", "stealth_rules": ["pokerstars"]}' | Set-Content -Encoding utf8 (Join-Path $la 'SofaRemote\config.json')
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }
           $env:LOCALAPPDATA = $la
-          $p = Start-Process -FilePath dist\Pult.exe -PassThru
+          # 1) тато оновлює старий Sofa Remote полегшеним: ключ той самий, з'являється позначка lite
+          $p = Start-Process -FilePath dist\SofaRemoteLite\SofaRemote.exe -PassThru
           $p.WaitForExit(60000) | Out-Null
           Start-Sleep -Seconds 8
-          Get-Process Pult -ErrorAction SilentlyContinue | Stop-Process -Force
-          $cfg = Get-Content (Join-Path $la 'Pult\config.json') -Raw | ConvertFrom-Json
-          "pultKey=$($cfg.key) sofaDir=$(Test-Path (Join-Path $la 'SofaRemote')) exe=$(Test-Path (Join-Path $la 'Pult\Pult.exe'))"
-          if (-not $cfg.key -or $cfg.key -eq 'BBBBBBBBBBBBBBBBBBBBBB') { throw 'Pult must have its own key' }
-          if (-not (Test-Path (Join-Path $la 'SofaRemote'))) { throw 'Pult removed the Sofa Remote folder' }
-          if (-not (Test-Path (Join-Path $la 'Pult\Pult.exe'))) { throw 'Pult did not install itself' }
+          Get-Process SofaRemote -ErrorAction SilentlyContinue | Stop-Process -Force
+          $cfg = Get-Content (Join-Path $la 'SofaRemote\config.json') -Raw | ConvertFrom-Json
+          "sofa key=$($cfg.key) edition=$($cfg.edition) exe=$(Test-Path (Join-Path $la 'SofaRemote\SofaRemote.exe'))"
+          if ($cfg.key -ne 'BBBBBBBBBBBBBBBBBBBBBB') { throw 'Sofa Remote lite lost the old pairing key' }
+          if ($cfg.edition -ne 'lite') { throw 'Sofa Remote lite did not mark its config' }
+          if (-not (Test-Path (Join-Path $la 'SofaRemote\SofaRemote.exe'))) { throw 'Sofa Remote lite did not install itself' }
+          # 2) на тому ж ПК ставиться Handyman: Sofa Remote лишається, у Handyman свій ключ
+          New-ItemProperty -Path $run -Name SofaRemote -Value '"x" --hidden' -Force | Out-Null
+          $p = Start-Process -FilePath dist\Handyman.exe -PassThru
+          $p.WaitForExit(60000) | Out-Null
+          Start-Sleep -Seconds 8
+          Get-Process Handyman -ErrorAction SilentlyContinue | Stop-Process -Force
+          $h = Get-Content (Join-Path $la 'Handyman\config.json') -Raw | ConvertFrom-Json
+          $old = (Get-ItemProperty -Path $run).SofaRemote
+          "handyman key=$($h.key) sofaDir=$(Test-Path (Join-Path $la 'SofaRemote')) sofaRun=$old"
+          if (-not (Test-Path (Join-Path $la 'SofaRemote\config.json'))) { throw 'Handyman removed Sofa Remote lite' }
+          if ($h.key -eq 'BBBBBBBBBBBBBBBBBBBBBB') { throw 'Handyman took the Sofa Remote key' }
+          if (-not $old) { throw 'Handyman removed Sofa Remote autostart' }
+          Remove-ItemProperty -Path $run -Name SofaRemote -ErrorAction SilentlyContinue
+          Remove-ItemProperty -Path $run -Name Handyman -ErrorAction SilentlyContinue
+
+      - name: Admin mode (scheduled task with highest privileges, no UAC each time)
+        shell: pwsh
+        run: |
+          foreach ($e in @(@{exe='dist\Handyman.exe'; task='Handyman-admin'; dir='Handyman'},
+                           @{exe='dist\SofaRemoteLite\SofaRemote.exe'; task='SofaRemote-admin'; dir='SofaRemote'})) {
+            $p = Start-Process -FilePath $e.exe -ArgumentList '--admin-setup' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$($e.exe) --admin-setup failed: $($p.ExitCode)" }
+            $t = Get-ScheduledTask -TaskName $e.task
+            "$($e.task): run level=$($t.Principal.RunLevel) user=$($t.Principal.UserId) exe=$($t.Actions[0].Execute) args=$($t.Actions[0].Arguments)"
+            if ($t.Principal.RunLevel -ne 'Highest') { throw 'task is not elevated' }
+            if ($t.Actions[0].Execute -notlike "*\$($e.dir)\$($e.dir).exe") { throw 'task points to a wrong exe' }
+            if ($t.Actions[0].Arguments -notlike '*--elevated*') { throw 'task lacks --elevated' }
+            $p = Start-Process -FilePath $e.exe -ArgumentList '--admin-setup', '--remove' -Wait -PassThru
+            if (Get-ScheduledTask -TaskName $e.task -ErrorAction SilentlyContinue) { throw 'task was not removed' }
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -115,10 +147,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pult
-          path: handyman-pc/dist/Pult.exe
+          name: SofaRemote
+          path: handyman-pc/dist/SofaRemoteLite/SofaRemote.exe
 
-      - name: Publish to releases handyman-latest (+ sofa-latest)
+      - name: Publish to releases handyman-latest and sofa-latest (lite)
         if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
@@ -129,12 +161,10 @@ jobs:
             gh release create handyman-latest --title "Handyman для ПК" --notes "Завантаж Handyman.exe і запусти. Інструкція: handyman-pc/README.md"
           }
           gh release upload handyman-latest dist\Handyman.exe --clobber
-          Copy-Item dist\Handyman.exe dist\SofaRemote.exe
           gh release view sofa-latest *> $null
-          if ($LASTEXITCODE -eq 0) { gh release upload sofa-latest dist\SofaRemote.exe --clobber }
-          gh release view pult-latest *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create pult-latest --title "Пульт для ПК" --notes "Полегшений пульт: завантаж Pult.exe і запусти. Інструкція: handyman-pc/pult/README.md"
+            gh release create sofa-latest --title "Sofa Remote для ПК" --notes "Завантаж SofaRemote.exe і запусти. Інструкція: handyman-pc/sofa/README.md"
           }
-          gh release upload pult-latest dist\Pult.exe --clobber
+          gh release edit sofa-latest --notes "Sofa Remote (полегшений): лише вкладка «Загальне», без ширми. Завантаж SofaRemote.exe і запусти. Інструкція: handyman-pc/sofa/README.md. Повний мультитул: реліз handyman-latest."
+          gh release upload sofa-latest dist\SofaRemoteLite\SofaRemote.exe --clobber
           exit 0

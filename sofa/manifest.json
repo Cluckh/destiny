@@ -1,6 +1,6 @@
 {
-  "name": "Пульт",
-  "short_name": "Пульт",
+  "name": "Sofa Remote",
+  "short_name": "Sofa Remote",
   "description": "Керувати комп'ютером з телефона: курсор, клавіші, гучність, текст.",
   "lang": "uk",
   "scope": "./",

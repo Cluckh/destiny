@@ -1,7 +1,0 @@
-{
-  "lite": true,
-  "app": "Пульт",
-  "slug": "Pult",
-  "ipc_port": 47652,
-  "page_url": "https://cluckh.github.io/destiny/pult/"
-}

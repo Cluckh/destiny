@@ -1,15 +1,15 @@
 // Handyman (раніше Sofa Remote): оболонка пульта з вкладками.
 // Щоб додати пульт для нової гри: створи tabs/<гра>.js за зразком tabs/brante.js
 // і допиши його в масив TABS нижче. Більше нічого міняти не треба.
-// Цей самий файл працює і для полегшеного «Пульта» (/pult/, <html data-edition="pult">):
+// Цей самий файл працює і для полегшеного Sofa Remote (/sofa/, <html data-edition="sofalite">):
 // там лише вкладка «Загальне» і немає ширми.
 import { Link, normalizeKey } from './link.js';
 import { h, store } from './pad.js';
 import general from './tabs/general.js';
 import brante from './tabs/brante.js';
 
-const LITE = document.documentElement.dataset.edition === 'pult';
-const APP = LITE ? 'Пульт' : 'Handyman';
+const LITE = document.documentElement.dataset.edition === 'sofalite';
+const APP = LITE ? 'Sofa Remote' : 'Handyman';
 const TABS = LITE ? [general] : [general, brante];
 
 const $ = (id) => document.getElementById(id);

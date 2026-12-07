@@ -32,10 +32,12 @@ def resource(name):
     return os.path.join(base, name)
 
 
-# ---------- збірка: повний Handyman або полегшений «Пульт» ----------
-# Пульт (Pult.exe) — той самий код, але лише вкладка «Загальне», без ширми.
-# Він має власну папку, ключ, порт, автозапуск і ярлик, тож може стояти поруч із Handyman.
-# Яку збірку робимо, вирішує файл edition.json, що кладеться всередину exe (див. pult/).
+# ---------- збірка: повний Handyman або полегшений Sofa Remote ----------
+# Sofa Remote (SofaRemote.exe) — той самий код, але лише вкладка «Загальне», без ширми.
+# Ставиться туди ж, де стояв старий Sofa Remote (%LOCALAPPDATA%\SofaRemote), тож оновлення
+# зберігає ключ і автозапуск. Позначка "edition": "lite" у його config.json каже Handyman
+# не переносити цю установку до себе: обидві програми можуть жити на одному ПК.
+# Яку збірку робимо, вирішує файл edition.json, що кладеться всередину exe (див. sofa/).
 def _edition():
     for path in (resource("edition.json"), os.environ.get("HANDYMAN_EDITION", "")):
         try:
@@ -50,7 +52,9 @@ ED = _edition()
 LITE = bool(ED.get("lite"))
 APP = ED.get("app", "Handyman")                  # назва у вікні, треї, ярлику
 SLUG = ED.get("slug", "Handyman")                # папка, exe, автозапуск (лише латиниця)
+SHORTCUT = ED.get("shortcut", APP)               # назва ярлика на робочому столі
 IPC_PORT = int(ED.get("ipc_port", 47651))        # через нього другий запуск будить перший
+LEGACY_IPC_PORT = int(ED.get("legacy_ipc_port", 0))  # порт старого Sofa Remote (до полегшеної збірки)
 if ED.get("page_url"):
     core.PAGE_URL = ED["page_url"]
 FROZEN = getattr(sys, "frozen", False)
@@ -76,10 +80,21 @@ def load_cfg():
             cfg = json.load(f)
     except (OSError, ValueError):
         cfg = {}
-    if not cfg.get("key"):
-        cfg["key"] = core.new_key()
+    if not cfg.get("key") or (LITE and cfg.get("edition") != "lite"):
+        cfg["key"] = cfg.get("key") or core.new_key()
+        if LITE:
+            cfg["edition"] = "lite"
         save_cfg(cfg)
     return cfg
+
+
+def sofa_lite_installed():
+    """Чи стоїть на цьому ПК полегшений Sofa Remote (тоді Handyman його не чіпає)."""
+    try:
+        with open(os.path.join(OLD_HOME, "config.json"), encoding="utf-8") as f:
+            return json.load(f).get("edition") == "lite"
+    except (OSError, ValueError):
+        return False
 
 
 def save_cfg(cfg):
@@ -92,9 +107,9 @@ def save_cfg(cfg):
 
 
 # ---------- один екземпляр ----------
-def ask_running(cmd):
+def ask_running(cmd, port=None):
     try:
-        with socket.create_connection(("127.0.0.1", IPC_PORT), timeout=1) as s:
+        with socket.create_connection(("127.0.0.1", port or IPC_PORT), timeout=1) as s:
             s.sendall(cmd.encode())
         return True
     except OSError:
@@ -119,12 +134,12 @@ def ipc_server(q):
 
 # ---------- встановлення, ярлик, автозапуск ----------
 def make_shortcut(target):
-    old = "" if LITE else \
+    old = "" if LITE or sofa_lite_installed() else \
         "Remove-Item -LiteralPath (Join-Path $d 'Sofa Remote.lnk') -ErrorAction SilentlyContinue;"
-    desc = "Пульт: керувати комп'ютером з телефона" if LITE else \
+    desc = "Sofa Remote: керувати комп'ютером з телефона" if LITE else \
         "Мультитул для ПК: пульт з телефона, ширма і т. д."
     ps = ("$d=[Environment]::GetFolderPath('Desktop');" + old +
-          f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d '{APP}.lnk'));"
+          f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d '{SHORTCUT}.lnk'));"
           f"$s.TargetPath='{target}';$s.WorkingDirectory='{os.path.dirname(target)}';"
           f"$s.IconLocation='{target},0';$s.Description='{desc}';$s.Save()")
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
@@ -137,7 +152,11 @@ def self_install():
     if not FROZEN or os.path.normcase(EXE) == os.path.normcase(INSTALLED_EXE):
         return False
     os.makedirs(HOME, exist_ok=True)
-    if ask_running("quit"):           # стара версія працює — просимо її закритись
+    asked = ask_running("quit")       # стара версія працює — просимо її закритись
+    if LITE and LEGACY_IPC_PORT and os.path.isfile(CFG) and not sofa_lite_installed():
+        # на ПК стоїть старий повний Sofa Remote (він слухав інший порт) — закриваємо і його
+        asked = ask_running("quit", LEGACY_IPC_PORT) or asked
+    if asked:
         time.sleep(1.5)
     for _ in range(10):
         try:
@@ -147,7 +166,9 @@ def self_install():
             time.sleep(0.5)
     else:
         return False
-    if not LITE:                      # Пульт нічого не забирає в Sofa Remote / Handyman
+    if LITE:
+        load_cfg()                    # ключ старого Sofa Remote лишається, додаємо позначку lite
+    else:
         migrate_from_sofa()
     make_shortcut(INSTALLED_EXE)
     subprocess.Popen([INSTALLED_EXE, "--installed"], close_fds=True)
@@ -158,6 +179,8 @@ def migrate_from_sofa():
     """Sofa Remote → Handyman: забираємо ключ (щоб телефон не треба було спарювати заново),
     налаштування й автозапуск, а стару папку прибираємо."""
     import winreg
+    if sofa_lite_installed():         # це полегшений Sofa Remote, а не старий: не чіпаємо
+        return
     old_cfg = os.path.join(OLD_HOME, "config.json")
     if os.path.isfile(old_cfg) and not os.path.isfile(CFG):
         try:
@@ -207,9 +230,86 @@ def autostart_set(on):
                 pass
 
 
+# ---------- права адміністратора без UAC-вікна щоразу ----------
+# Windows не дає звичайній програмі рухати мишу над вікнами, запущеними від адміністратора
+# (UIPI), і ховати їх. Тому за згодою користувача один раз (одне вікно UAC) створюємо задачу
+# Планувальника «<SLUG>-admin» з найвищими правами. Далі кожен запуск (ярлик, автозапуск,
+# повторне відкриття) просто просить Планувальник запустити цю задачу: вже з правами і без питань.
+TASK = SLUG + "-admin"
+
+
+def is_admin():
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _ps(script, timeout=60):
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                           "-Command", script], creationflags=NO_WINDOW, capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def admin_task_exists():
+    r = subprocess.run(["schtasks", "/Query", "/TN", TASK], creationflags=NO_WINDOW,
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def admin_task_run():
+    """Запускає задачу з правами адміністратора. True, якщо Планувальник її прийняв."""
+    r = subprocess.run(["schtasks", "/Run", "/TN", TASK], creationflags=NO_WINDOW,
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def admin_setup(remove=False):
+    """Виконується вже з правами адміністратора (--admin-setup): створює або прибирає задачу."""
+    if remove:
+        r = _ps(f"Unregister-ScheduledTask -TaskName '{TASK}' -Confirm:$false -ErrorAction SilentlyContinue")
+        return 0
+    exe = INSTALLED_EXE if FROZEN else sys.executable
+    arg = "--hidden --elevated" if FROZEN else f'"{os.path.abspath(__file__)}" --hidden --elevated'
+    arg = arg.replace("'", "''")
+    script = (
+        "$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name;"
+        f"$a=New-ScheduledTaskAction -Execute '{exe}' -Argument '{arg}' -WorkingDirectory '{HOME}';"
+        "$p=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest;"
+        "$s=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries "
+        "-DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 5;"
+        f"Register-ScheduledTask -TaskName '{TASK}' -Action $a -Principal $p -Settings $s -Force | Out-Null")
+    r = _ps(script)
+    return 0 if r.returncode == 0 and admin_task_exists() else 1
+
+
+def admin_request(remove=False):
+    """Просить Windows (одне вікно UAC) запустити нас із правами, щоб створити/прибрати задачу.
+    Повертає True, якщо все вдалося. Якщо користувач натиснув «Ні» — просто False."""
+    exe = EXE if FROZEN else sys.executable
+    args = ["--admin-setup"] + (["--remove"] if remove else [])
+    if not FROZEN:
+        args = [os.path.abspath(__file__)] + args
+    arglist = ",".join("'" + a.replace("'", "''") + "'" for a in args)
+    try:
+        r = _ps(f"$p=Start-Process -FilePath '{exe}' -ArgumentList {arglist} -Verb RunAs -Wait -PassThru;"
+                "exit $p.ExitCode", timeout=300)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0 and (admin_task_exists() != remove)
+
+
+def relaunch_elevated():
+    """Звичайний запуск, а задача з правами вже є — передаємо естафету їй."""
+    if not FROZEN or is_admin() or not admin_task_exists():
+        return False
+    return admin_task_run()
+
+
 # ---------- вікно ----------
 class App:
-    def __init__(self, hidden):
+    def __init__(self, hidden, first=False):
         from winput import WinInput
         self.q = queue.Queue()
         ipc_server(self.q)
@@ -244,6 +344,11 @@ class App:
         if hidden:
             self.root.withdraw()
         self.root.after(150, self.poll)
+        # Одразу після встановлення один раз пропонуємо права адміністратора
+        if first and FROZEN and not self.admin.get() and not self.cfg.get("admin_asked"):
+            self.cfg["admin_asked"] = True
+            save_cfg(self.cfg)
+            self.root.after(1200, lambda: (self.admin.set(True), self.toggle_admin()))
 
     def build(self):
         r = self.root
@@ -288,6 +393,11 @@ class App:
                        command=lambda: autostart_set(self.auto.get()), bg=BG, fg=FG,
                        selectcolor="#1f232b", activebackground=BG, activeforeground=FG,
                        font=("Segoe UI", 10)).pack(pady=4)
+        self.admin = tk.BooleanVar(value=is_admin() and admin_task_exists())
+        tk.Checkbutton(r, text="Керувати й програмами «від адміністратора»", variable=self.admin,
+                       command=self.toggle_admin, bg=BG, fg=FG,
+                       selectcolor="#1f232b", activebackground=BG, activeforeground=FG,
+                       font=("Segoe UI", 10)).pack(pady=(0, 4))
         row = tk.Frame(r, bg=BG)
         row.pack(pady=(6, 16))
         for text, fn in (("Сховати в трей", self.hide), ("Ярлик на стіл", self.shortcut),
@@ -324,7 +434,7 @@ class App:
                 "Ширма увімкнена, але жодної програми зі списку зараз не відкрито."
             if st.failed:
                 msg += "\nНе вдалося сховати: " + ", ".join(sorted(st.failed)) + \
-                    " (запущено від адміністратора; запусти Handyman так само або закрий їх)."
+                    " (запущено від адміністратора; постав галочку «Керувати й програмами від адміністратора»)."
             self.stealth_info.configure(text=msg, fg="#e5a073" if st.failed else "#9be08a")
         else:
             self.stealth_btn.configure(text="🙈  Сховати зайве", bg="#2a2418", fg=ACC,
@@ -390,6 +500,31 @@ class App:
             tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
                       activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
                       font=("Segoe UI", 9)).pack(side="left", padx=4)
+
+    def toggle_admin(self):
+        want = self.admin.get()
+        if want:
+            if not messagebox.askyesno(APP, "Деякі програми (наприклад, PokerStars або ігри) запущені "
+                                            "від адміністратора, і без прав пульт не може ними керувати "
+                                            "чи ховати їх.\n\nWindows один раз спитає дозвіл. Далі "
+                                            f"{APP} сам запускатиметься з правами, без питань.\n\nПродовжити?"):
+                self.admin.set(False)
+                return
+        if not admin_request(remove=not want):
+            self.admin.set(not want)
+            messagebox.showwarning(APP, "Не вийшло: Windows не дала дозволу. Пульт працює як і раніше, "
+                                        "лише без програм «від адміністратора».")
+            return
+        if want and not is_admin():
+            self.restart_elevated()
+
+    def restart_elevated(self):
+        """Закриваємось і за 2 секунди запускаємось знову, вже через задачу з правами."""
+        exe = EXE.replace("'", "''")
+        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+                          f"Start-Sleep -Seconds 2; & '{exe}'"],
+                         creationflags=NO_WINDOW, close_fds=True)
+        self.quit()
 
     def copy_link(self):
         self.root.clipboard_clear()
@@ -500,7 +635,7 @@ def selftest(out_path):
     from PIL import Image
     import winput
     from relay import Relay
-    report = {"app": APP, "lite": LITE, "home": HOME, "ipc_port": IPC_PORT, "pair_url": core.pair_url("KEY")}
+    report = {"app": APP, "slug": SLUG, "lite": LITE, "home": HOME, "ipc_port": IPC_PORT, "pair_url": core.pair_url("KEY")}
     Image.open(resource("icon.png")).load()
     if not LITE:
         Image.open(resource("icon-gray.png")).load()
@@ -602,6 +737,8 @@ def main():
     if args[:1] == ["--probe-window"]:
         probe_window(args[1] if len(args) > 1 else "probe")
         return
+    if args[:1] == ["--admin-setup"]:
+        sys.exit(admin_setup(remove="--remove" in args))
     if args[:1] == ["--selftest"]:
         selftest(args[1] if len(args) > 1 else "selftest.json")
         return
@@ -609,7 +746,14 @@ def main():
         return
     if ask_running("show"):          # вже запущено — просто показуємо вікно
         return
-    App(hidden="--hidden" in args).run()
+    if "--elevated" not in args and relaunch_elevated():
+        if "--hidden" not in args:    # задача стартує в треї; клацнули ярлик — показуємо вікно
+            for _ in range(30):
+                time.sleep(0.5)
+                if ask_running("show"):
+                    break
+        return                        # далі працює копія з правами адміністратора
+    App(hidden="--hidden" in args, first="--installed" in args).run()
 
 
 if __name__ == "__main__":
