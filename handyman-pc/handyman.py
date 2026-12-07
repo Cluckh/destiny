@@ -339,6 +339,18 @@ def relaunch_elevated():
     return admin_task_run()
 
 
+def start_task_later(show=True):
+    """Після виходу цієї копії: запустити задачу з правами і (за бажанням) показати вікно."""
+    script = f"Start-Sleep -Seconds 2; schtasks /Run /TN '{TASK}' | Out-Null;"
+    if show:
+        script += ("for($i=0;$i -lt 40;$i++){Start-Sleep -Milliseconds 500;"
+                   f"try{{$c=New-Object Net.Sockets.TcpClient('127.0.0.1',{IPC_PORT});"
+                   "$b=[Text.Encoding]::ASCII.GetBytes('show');$c.GetStream().Write($b,0,$b.Length);"
+                   "$c.Close();break}catch{}}")
+    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+                     creationflags=NO_WINDOW, close_fds=True)
+
+
 def respawn_later(*args):
     """Запускає нову копію себе за 2 секунди (коли ця вже закриється)."""
     exe = EXE.replace("'", "''")
@@ -728,8 +740,9 @@ class App:
             self.restart_elevated()
 
     def restart_elevated(self):
-        """Закриваємось і за 2 секунди запускаємось знову, вже через задачу з правами."""
-        respawn_later()
+        """Закриваємось, а за 2 секунди Планувальник запускає нас уже з правами (чисто,
+        як окрему програму), і вікно показується знову."""
+        start_task_later(show=True)
         self.quit()
 
     def copy_link(self):
@@ -1011,6 +1024,10 @@ def main():
     # _MEI батька, а батько при виході її видаляє → «Failed to load Python DLL ... _MEI…».
     os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     args = sys.argv[1:]
+    if args[:1] == ["--admin-flow-test"]:   # для CI: «Так» у UAC → права → перезапуск через задачу
+        ok = admin_request()
+        start_task_later(show=True)
+        sys.exit(0 if ok else 4)
     if args[:1] == ["--respawn-test"]:      # для CI: перезапуск себе, як після «права адміна»
         respawn_later("--probe-window", "RespawnProbe")
         return
