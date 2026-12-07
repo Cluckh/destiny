@@ -118,23 +118,27 @@ def set_hidden(path, on):
 
 
 class DesktopCurtain:
-    """keep — назви ярликів, які лишаються (робочі). Усе інше ховається."""
+    """hide — назви ярликів, які людина вибрала кліками на столі. Лише їх і ховаємо."""
 
-    def __init__(self, keep, enabled, saved=None, save=lambda hidden: None, dirs=None):
-        self.keep, self.enabled, self.save, self.dirs = set(keep), enabled, save, dirs
+    def __init__(self, hide, saved=None, save=lambda hidden: None, dirs=None):
+        self.names, self.save, self.dirs = set(hide), save, dirs
         self.hidden, self.failed = [], []
         # після збою або перезапуску повертаємо те, що сховали минулого разу
         if saved:
             self.hidden = [p for p in saved if isinstance(p, str)]
             self.show()
 
+    @property
+    def enabled(self):
+        return bool(self.names)
+
     def hide(self):
-        if not self.enabled:
+        if not self.names:
             return
         self.failed = []
         changed = []
         for name, path in items(self.dirs):
-            if name in self.keep:
+            if name not in self.names:
                 continue
             if set_hidden(path, True):
                 self.hidden.append(path)
@@ -153,3 +157,132 @@ class DesktopCurtain:
         self.failed = []
         self.save([])
         refresh(back)
+
+
+# ---------- вибір кліками: що зараз виділено на робочому столі ----------
+# Значки робочого столу — це звичайний список SysListView32 у процесі explorer.exe.
+# Номери виділених значків дає LVM_GETNEXTITEM, а підписи читаємо через буфер у пам'яті
+# Провідника (так роблять утиліти для збереження розташування значків).
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.FindWindowW.restype = wintypes.HWND
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.SendMessageW.restype = ctypes.c_ssize_t
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.VirtualAllocEx.restype = ctypes.c_void_p
+kernel32.VirtualAllocEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
+kernel32.VirtualFreeEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
+kernel32.WriteProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                        ctypes.POINTER(ctypes.c_size_t)]
+kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                       ctypes.POINTER(ctypes.c_size_t)]
+
+LVM_GETITEMCOUNT, LVM_GETNEXTITEM, LVM_SETITEMSTATE, LVM_GETITEMTEXTW = 0x1004, 0x100C, 0x102B, 0x1073
+LVNI_SELECTED, LVIS_SELECTED, LVIF_TEXT = 0x2, 0x2, 0x1
+PROC_ACCESS = 0x0008 | 0x0010 | 0x0020 | 0x0400   # VM_OPERATION | VM_READ | VM_WRITE | QUERY_INFORMATION
+MEM_COMMIT_RESERVE, MEM_RELEASE, PAGE_READWRITE = 0x3000, 0x8000, 0x04
+
+
+class LVITEMW(ctypes.Structure):   # 64-бітна розкладка; адреси — у пам'яті Провідника
+    _fields_ = [("mask", wintypes.UINT), ("iItem", ctypes.c_int), ("iSubItem", ctypes.c_int),
+                ("state", wintypes.UINT), ("stateMask", wintypes.UINT), ("pszText", ctypes.c_uint64),
+                ("cchTextMax", ctypes.c_int), ("iImage", ctypes.c_int), ("lParam", ctypes.c_int64),
+                ("iIndent", ctypes.c_int), ("iGroupId", ctypes.c_int), ("cColumns", wintypes.UINT),
+                ("puColumns", ctypes.c_uint64), ("piColFmt", ctypes.c_uint64), ("iGroup", ctypes.c_int)]
+
+
+def desktop_listview():
+    def in_host(host):
+        dv = user32.FindWindowExW(host, None, "SHELLDLL_DefView", None)
+        return user32.FindWindowExW(dv, None, "SysListView32", None) if dv else None
+    lv = in_host(user32.FindWindowW("Progman", None))
+    w = None
+    while not lv:                           # зі слайд-шоу шпалер значки живуть у WorkerW
+        w = user32.FindWindowExW(None, w, "WorkerW", None)
+        if not w:
+            break
+        lv = in_host(w)
+    return lv
+
+
+class _Remote:
+    """Шматок пам'яті в процесі Провідника під LVITEM і текст."""
+    SIZE = 4096
+
+    def __init__(self, hwnd):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        self.h = kernel32.OpenProcess(PROC_ACCESS, False, pid.value)
+        if not self.h:
+            raise OSError("не вдалося відкрити Провідник (код %d)" % ctypes.get_last_error())
+        self.addr = kernel32.VirtualAllocEx(self.h, None, self.SIZE, MEM_COMMIT_RESERVE, PAGE_READWRITE)
+        if not self.addr:
+            kernel32.CloseHandle(self.h)
+            raise OSError("не вдалося виділити пам'ять у Провіднику")
+
+    def write(self, item):
+        kernel32.WriteProcessMemory(self.h, self.addr, ctypes.byref(item), ctypes.sizeof(item), None)
+
+    def read_text(self, offset, chars):
+        buf = ctypes.create_unicode_buffer(chars + 1)
+        kernel32.ReadProcessMemory(self.h, self.addr + offset, buf, chars * 2, None)
+        return buf.value
+
+    def close(self):
+        kernel32.VirtualFreeEx(self.h, self.addr, 0, MEM_RELEASE)
+        kernel32.CloseHandle(self.h)
+
+
+def _names_of(lv, indices):
+    r = _Remote(lv)
+    try:
+        off = ctypes.sizeof(LVITEMW)
+        out = []
+        for i in indices:
+            it = LVITEMW(mask=LVIF_TEXT, iItem=i, iSubItem=0, pszText=r.addr + off,
+                         cchTextMax=(_Remote.SIZE - off) // 2 - 1)
+            r.write(it)
+            n = user32.SendMessageW(lv, LVM_GETITEMTEXTW, i, r.addr)
+            out.append(r.read_text(off, max(0, n)))
+        return out
+    finally:
+        r.close()
+
+
+def selected_names():
+    """Підписи значків, виділених зараз на робочому столі (порожньо, якщо нічого)."""
+    lv = desktop_listview()
+    if not lv:
+        return []
+    idx, i = [], -1
+    while True:
+        i = user32.SendMessageW(lv, LVM_GETNEXTITEM, i, LVNI_SELECTED)
+        if i < 0 or len(idx) > 500:
+            break
+        idx.append(i)
+    return _names_of(lv, idx)
+
+
+def all_names():
+    lv = desktop_listview()
+    if not lv:
+        return []
+    n = user32.SendMessageW(lv, LVM_GETITEMCOUNT, 0, 0)
+    return _names_of(lv, range(max(0, n)))
+
+
+def select_for_test(names):
+    """Для самотесту: виділити на столі значки з цими підписами (як Ctrl+клік)."""
+    lv = desktop_listview()
+    every = all_names()
+    r = _Remote(lv)
+    try:
+        for i, n in enumerate(every):
+            it = LVITEMW(stateMask=LVIS_SELECTED, state=LVIS_SELECTED if n in names else 0)
+            r.write(it)
+            user32.SendMessageW(lv, LVM_SETITEMSTATE, i, r.addr)
+    finally:
+        r.close()

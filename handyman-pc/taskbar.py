@@ -195,3 +195,16 @@ class TaskbarCurtain:
             self.set_swapped(swapped)
         except Exception as e:      # панель — не критично: вікна й ярлики сховані все одно
             self.error = str(e)
+
+    def restore_backup(self):
+        """Аварійна кнопка: повернути найсвіжішу резервну копію, зроблену перед перемиканням."""
+        try:
+            names = sorted(n for n in os.listdir(self.backups) if n.startswith("taskbar-"))
+        except OSError:
+            names = []
+        if not names:
+            return False
+        with open(os.path.join(self.backups, names[-1]), encoding="utf-8") as f:
+            apply(json.load(f))
+        self.set_swapped(False)
+        return True

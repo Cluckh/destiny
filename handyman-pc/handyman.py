@@ -378,8 +378,7 @@ class App:
                 self.cfg["stealth_rules"] = list(core.DEFAULT_STEALTH_RULES)
             from desktop import DesktopCurtain
             from taskbar import TaskbarCurtain
-            self.desk = DesktopCurtain(self.cfg.get("desk_keep", []), bool(self.cfg.get("desk_on")),
-                                       saved=self.cfg.get("desk_hidden"),
+            self.desk = DesktopCurtain(self.cfg.get("desk_hide", []), saved=self.cfg.get("desk_hidden"),
                                        save=lambda h: self.cfg_set("desk_hidden", h))
             self.tb = TaskbarCurtain(HOME, self.cfg.get("tb_full"), self.cfg.get("tb_work"),
                                      bool(self.cfg.get("tb_on")), bool(self.cfg.get("tb_swapped")),
@@ -444,9 +443,13 @@ class App:
         tk.Label(box, text=hint, bg="#171a20", fg=DIM, font=("Segoe UI", 8)).pack(pady=(4, 0))
         self.stealth_info = tk.Label(box, bg="#171a20", fg=DIM, font=("Segoe UI", 9), wraplength=330, justify="center")
         self.stealth_info.pack(pady=(2, 4))
-        tk.Button(box, text="Що ховати…", command=self.edit_rules, bg="#1f232b", fg=FG, relief="flat",
-                  activebackground="#3a4150", activeforeground=FG, padx=10, pady=2,
-                  font=("Segoe UI", 9)).pack()
+        row = tk.Frame(box, bg="#171a20")
+        row.pack()
+        for text, fn in (("🖱 Ярлики на столі", self.pick_desktop), ("📌 Панель задач", self.pick_taskbar),
+                         ("Вікна програм…", self.edit_rules)):
+            tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
+                      activebackground="#3a4150", activeforeground=FG, padx=10, pady=2,
+                      font=("Segoe UI", 9)).pack(side="left", padx=3)
         self.render_stealth()
 
     def build_bottom(self):
@@ -497,9 +500,7 @@ class App:
             self.stealth_btn.configure(text="👀  Повернути все назад", bg="#2c3b2a", fg="#9be08a",
                                        activebackground="#3a4a38", activeforeground="#9be08a")
             n = len(st.hidden)
-            parts = [f"Сховано вікон: {n}" if n else "Відкритих програм зі списку немає"]
-            if self.desk.enabled:
-                parts.append(f"ярликів: {len(self.desk.hidden)}")
+            parts = [f"Сховано вікон: {n}", f"ярликів: {len(self.desk.hidden)}"]
             if self.tb.ready():
                 parts.append("панель: перемикаю…" if st.busy else "панель: робоча")
             msg = ", ".join(parts) + "."
@@ -508,7 +509,8 @@ class App:
                 warn.append("Не вдалося сховати: " + ", ".join(sorted(st.failed)) +
                             " (запущено від адміністратора). Постав галочку «Керувати й програмами від адміністратора».")
             if self.desk.failed:
-                warn.append("Ярлики для всіх користувачів (потрібен адмін): " + ", ".join(self.desk.failed[:6]) + ".")
+                warn.append("Ці ярлики спільні для всіх користувачів, їх ховає лише режим адміна: " +
+                            ", ".join(self.desk.failed[:6]) + ".")
             if self.tb.error:
                 warn.append("Панель не перемкнулась: " + self.tb.error[:80])
             if warn:
@@ -517,13 +519,13 @@ class App:
         else:
             self.stealth_btn.configure(text="🙈  Сховати зайве", bg="#2a2418", fg=ACC,
                                        activebackground="#3a3220", activeforeground=ACC)
-            rules = ", ".join(st.rules) or "список порожній"
-            extra = []
-            if self.desk.enabled:
-                extra.append("ярлики, крім робочих")
-            if self.tb.ready():
-                extra.append("ігри з панелі задач")
-            text = f"Ховаю вікна: {rules}" + (("\nі ще: " + ", ".join(extra)) if extra else "")
+            rules = ", ".join(st.rules) or "нічого"
+            names = sorted(self.desk.names, key=str.lower)
+            desk = (f"Ярлики ({len(names)}): " + ", ".join(names[:6]) + ("…" if len(names) > 6 else "")) if names \
+                else "Ярлики ще не вибрані: натисни «Вибрати ярлики на столі»."
+            tb = "Панель задач: " + ("ховаю " + ", ".join(self.tb_hidden_names()) if self.tb.ready()
+                                     else "не налаштована (експериментально)")
+            text = f"Вікна: {rules}\n{desk}\n{tb}"
             if st.busy:
                 text = "Повертаю панель задач…"
             self.stealth_info.configure(text=text, fg=DIM)
@@ -538,59 +540,25 @@ class App:
                 pass
 
     def edit_rules(self):
-        """Налаштування Ширми: три вкладки — програми (вікна), робочий стіл, панель задач."""
-        from tkinter import ttk
+        """Віконце зі списком: що саме ховати. Можна вписати слово або вибрати з відкритих програм."""
         from stealth import running_apps
-        import desktop
-        import taskbar
         w = tk.Toplevel(self.root)
         w.title("Що ховати")
         w.configure(bg=BG)
         w.resizable(False, False)
         w.transient(self.root)
-        style = ttk.Style(w)
-        style.configure("H.TNotebook", background=BG, borderwidth=0)
-        style.configure("H.TNotebook.Tab", padding=(12, 5), font=("Segoe UI", 9))
-        nb = ttk.Notebook(w, style="H.TNotebook")
-        nb.pack(padx=10, pady=(10, 0))
-
-        def page(title):
-            f = tk.Frame(nb, bg=BG, padx=8, pady=8)
-            nb.add(f, text=title)
-            return f
-
-        def label(parent, text, fg=FG, size=10, **kw):
-            tk.Label(parent, text=text, bg=BG, fg=fg, font=("Segoe UI", size), justify="left",
-                     wraplength=380, **kw).pack(anchor="w", pady=(0, 4))
-
-        def check(parent, text, var):
-            tk.Checkbutton(parent, text=text, variable=var, bg=BG, fg=FG, selectcolor="#1f232b",
-                           activebackground=BG, activeforeground=FG, font=("Segoe UI", 10)).pack(anchor="w")
-
-        def button(parent, text, fn, side=None):
-            b = tk.Button(parent, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
-                          activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
-                          font=("Segoe UI", 9))
-            b.pack(side=side, padx=4, pady=2) if side else b.pack(anchor="w", pady=2)
-            return b
-
-        locked = self.stealth.active
-        if locked:
-            tk.Label(w, text="Ширма зараз увімкнена. Поверни все назад, щоб змінювати стіл і панель.",
-                     bg=BG, fg="#e5a073", font=("Segoe UI", 9)).pack(pady=(6, 0))
-
-        # ---- 1. програми (вікна) ----
-        p1 = page("Вікна програм")
-        label(p1, "Слово з назви програми або заголовка вікна, по одному в рядку\n"
-                  "(наприклад, pokerstars). Вікна зникають з екрана й панелі задач, програми працюють далі.")
-        txt = tk.Text(p1, width=40, height=7, bg="#151820", fg=FG, insertbackground=FG, relief="flat",
+        tk.Label(w, text="Слово з назви програми або заголовка вікна,\nпо одному в рядку (наприклад, pokerstars):",
+                 bg=BG, fg=FG, font=("Segoe UI", 10), justify="left").pack(anchor="w", padx=14, pady=(12, 4))
+        txt = tk.Text(w, width=34, height=8, bg="#151820", fg=FG, insertbackground=FG, relief="flat",
                       font=("Consolas", 11))
-        txt.pack(anchor="w")
+        txt.pack(padx=14)
         txt.insert("1.0", "\n".join(self.stealth.rules))
-        label(p1, "Зараз відкриті програми (подвійний клік — додати):", fg=DIM, size=9)
-        lst = tk.Listbox(p1, width=58, height=7, bg="#151820", fg=FG, relief="flat", font=("Segoe UI", 9),
+
+        tk.Label(w, text="Зараз відкриті програми (подвійний клік — додати):", bg=BG, fg=DIM,
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(10, 2))
+        lst = tk.Listbox(w, width=46, height=8, bg="#151820", fg=FG, relief="flat", font=("Segoe UI", 9),
                          selectbackground="#3a4150", activestyle="none")
-        lst.pack(anchor="w")
+        lst.pack(padx=14)
         apps = running_apps()
         for exe, title in apps:
             lst.insert("end", f"{exe}  ·  {title[:40]}")
@@ -607,120 +575,171 @@ class App:
                 txt.insert("1.0", (body + "\n" if body else "") + word)
         lst.bind("<Double-Button-1>", add)
 
-        # ---- 2. робочий стіл ----
-        p2 = page("Робочий стіл")
-        desk_on = tk.BooleanVar(value=self.desk.enabled)
-        check(p2, "Ховати ярлики на робочому столі", desk_on)
-        label(p2, "Познач галочкою те, що робоче: воно лишиться. Усе інше сховається, "
-                  "і нові ігри теж. Файли нікуди не переносяться.", fg=DIM, size=9)
-        if desktop.shows_hidden_files():
-            label(p2, "⚠ У Провіднику ввімкнено «Показувати приховані файли», тож сховані ярлики "
-                      "будуть напівпрозорими. Вимкни: Провідник → Вигляд → Показати → Приховані елементи.",
-                  fg="#e5a073", size=9)
-        box = tk.Frame(p2, bg="#151820")
-        box.pack(anchor="w", fill="x")
-        canvas = tk.Canvas(box, bg="#151820", highlightthickness=0, width=380, height=230)
-        sb = tk.Scrollbar(box, orient="vertical", command=canvas.yview)
-        inner = tk.Frame(canvas, bg="#151820")
-        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=sb.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(-e.delta // 120, "units"))
-        keep_vars = {}
-        names = sorted({n for n, _ in desktop.items()} | set(self.desk.keep), key=str.lower)
-        first_time = "desk_keep" not in self.cfg
-        for n in names:
-            # перший раз пропонуємо сховати те, що схоже на ігри; далі — як людина зберегла
-            v = tk.BooleanVar(value=(not core.looks_like_game(n, self.stealth.rules)) if first_time
-                              else n in self.desk.keep)
-            keep_vars[n] = v
-            tk.Checkbutton(inner, text=n, variable=v, bg="#151820", fg=FG, selectcolor="#1f232b",
-                           activebackground="#151820", activeforeground=FG, anchor="w",
-                           font=("Segoe UI", 10)).pack(anchor="w", padx=6)
-        row2 = tk.Frame(p2, bg=BG)
-        row2.pack(anchor="w", pady=(6, 0))
-        button(row2, "Зняти всі", lambda: [v.set(False) for v in keep_vars.values()], side="left")
-        button(row2, "Позначити всі", lambda: [v.set(True) for v in keep_vars.values()], side="left")
-
-        # ---- 3. панель задач ----
-        p3 = page("Панель задач")
-        tb_on = tk.BooleanVar(value=self.tb.enabled)
-        check(p3, "Перемикати закріплені значки на панелі задач", tb_on)
-        label(p3, "Windows не дає програмам відкріплювати чужі значки, тож Handyman запам'ятовує "
-                  "два знімки панелі й перемикає їх. Під час перемикання Провідник перезапускається: "
-                  "панель блимне на 2–3 с, відкриті вікна Провідника закриються. Перед кожним "
-                  "перемиканням зберігається резервна копія.", fg=DIM, size=9)
-        label(p3, "Як налаштувати (один раз):\n"
-                  "1. Натисни «Запам'ятати повну».\n"
-                  "2. Відкріпи з панелі PokerStars, HM3 і все ігрове (правий клік → Відкріпити).\n"
-                  "3. Натисни «Запам'ятати робочу».\n"
-                  "4. Натисни «Повернути повну»: ігри повернуться на панель.", size=9)
-        status = tk.Label(p3, bg=BG, fg=ACC, font=("Segoe UI", 9), justify="left", wraplength=380)
-        status.pack(anchor="w", pady=4)
-
-        def show_status():
-            def desc(snap):
-                if not snap:
-                    return "ще не запам'ятована"
-                ns = taskbar.pinned_names(snap)
-                return f"{len(ns)} значків" + (f" ({', '.join(ns[:8])})" if ns else "")
-            st = f"Повна: {desc(self.tb.full)}\nРобоча: {desc(self.tb.work)}"
-            if self.tb.full and self.tb.work and taskbar.same(self.tb.full, self.tb.work):
-                st += "\n⚠ Знімки однакові: спершу відкріпи ігри, потім «Запам'ятати робочу»."
-            status.configure(text=st)
-
-        def remember(which):
-            snap = taskbar.capture()
-            if which == "full":
-                self.tb.full = snap
-                self.cfg_set("tb_full", snap)
-            else:
-                self.tb.work = snap
-                self.cfg_set("tb_work", snap)
-            show_status()
-
-        def restore_full():
-            if not self.tb.full:
-                return
-            threading.Thread(target=self.tb.show, daemon=True).start()
-
-        row3 = tk.Frame(p3, bg=BG)
-        row3.pack(anchor="w")
-        b1 = button(row3, "Запам'ятати повну", lambda: remember("full"), side="left")
-        b2 = button(row3, "Запам'ятати робочу", lambda: remember("work"), side="left")
-        b3 = button(row3, "Повернути повну", restore_full, side="left")
-        if locked:
-            for b in (b1, b2, b3):
-                b.configure(state="disabled")
-        show_status()
-
-        # ---- зберегти ----
         def save():
             rules = core.clean_rules(txt.get("1.0", "end").splitlines())
             self.cfg["stealth_rules"] = rules
-            self.stealth.set_rules(rules)
-            if not locked:
-                keep = [n for n, v in keep_vars.items() if v.get()]
-                self.desk.keep, self.desk.enabled = set(keep), desk_on.get()
-                self.cfg["desk_keep"], self.cfg["desk_on"] = keep, desk_on.get()
-                self.tb.enabled = tb_on.get()
-                self.cfg["tb_on"] = tb_on.get()
             save_cfg(self.cfg)
+            self.stealth.set_rules(rules)
             self.render_stealth()
-            canvas.unbind_all("<MouseWheel>")
             w.destroy()
 
-        def cancel():
-            canvas.unbind_all("<MouseWheel>")
+        row = tk.Frame(w, bg=BG)
+        row.pack(pady=12)
+        for text, fn in (("Додати вибрану", add), ("Зберегти", save), ("Скасувати", w.destroy)):
+            tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
+                      activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
+                      font=("Segoe UI", 9)).pack(side="left", padx=4)
+
+
+    def tb_hidden_names(self):
+        import taskbar
+        if not (self.tb.full and self.tb.work):
+            return []
+        return sorted(set(taskbar.pinned_names(self.tb.full)) - set(taskbar.pinned_names(self.tb.work)))
+
+    def pick_taskbar(self):
+        """Експериментально: людина сама відкріплює значки, ми запам'ятовуємо панель «до» і «після»
+        і далі перемикаємо ці два знімки з перезапуском Провідника."""
+        import taskbar
+        if self.stealth.active:
+            messagebox.showinfo(APP, "Спершу поверни все назад.")
+            return
+        w = tk.Toplevel(self.root)
+        w.title("Панель задач (експериментально)")
+        w.configure(bg=BG)
+        w.resizable(False, False)
+        w.attributes("-topmost", True)
+        full = taskbar.capture()
+        txt = ("1. Зараз відкріпи з панелі задач значки, які треба ховати: правий клік → "
+               "«Відкріпити від панелі завдань».\n"
+               "2. Натисни «Готово». Handyman запам'ятає панель без них і одразу поверне їх назад.\n\n"
+               "⚠ Це експеримент. Windows 11 не дає програмам ховати чужі значки, тож Ширма "
+               "перезапускає Провідник з іншим знімком панелі. Що може піти не так:\n"
+               "• панель блимає 2–3 с, відкриті вікна Провідника (папки) закриваються;\n"
+               "• після оновлення Windows може ігнорувати знімок: значки просто не зникнуть;\n"
+               "• у гіршому разі значки змішаються. Тоді «Відновити з копії»: перед кожним "
+               "перемиканням панель зберігається.")
+        tk.Label(w, text=txt, bg=BG, fg=FG, font=("Segoe UI", 10), justify="left",
+                 wraplength=420).pack(anchor="w", padx=14, pady=(12, 6))
+        if self.tb.ready():
+            tk.Label(w, text="Зараз ховаю: " + ", ".join(self.tb_hidden_names()), bg=BG, fg=ACC,
+                     font=("Segoe UI", 9), wraplength=420, justify="left").pack(anchor="w", padx=14)
+
+        def done():
+            work = taskbar.capture()
+            gone = sorted(set(taskbar.pinned_names(full)) - set(taskbar.pinned_names(work)))
+            if taskbar.same(full, work):
+                messagebox.showinfo(APP, "Панель не змінилась. Спершу відкріпи значки, потім «Готово».", parent=w)
+                return
+            self.tb.full, self.tb.work, self.tb.enabled = full, work, True
+            self.cfg_set("tb_full", full)
+            self.cfg_set("tb_work", work)
+            self.cfg_set("tb_on", True)
             w.destroy()
-        w.protocol("WM_DELETE_WINDOW", cancel)
+            self.render_stealth()
+            messagebox.showinfo(APP, "Запам'ятав. Ховатиму: " + (", ".join(gone) or "відкріплені значки") +
+                                ".\n\nЗараз поверну їх на панель (Провідник перезапуститься).")
+            threading.Thread(target=self.tb.show, daemon=True).start()
+
+        def off():
+            self.tb.enabled = False
+            self.cfg_set("tb_on", False)
+            w.destroy()
+            self.render_stealth()
+
+        def restore():
+            if not messagebox.askyesno(APP, "Повернути панель з останньої резервної копії?\n"
+                                            "Провідник перезапуститься.", parent=w):
+                return
+            threading.Thread(target=self.tb.restore_backup, daemon=True).start()
+            w.destroy()
+
         row = tk.Frame(w, bg=BG)
         row.pack(pady=10)
-        button(row, "Додати вибрану програму", add, side="left")
-        button(row, "Зберегти", save, side="left")
-        button(row, "Скасувати", cancel, side="left")
+        for text, fn in (("Готово", done), ("Вимкнути для панелі", off), ("Відновити з копії", restore),
+                         ("Скасувати", w.destroy)):
+            tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
+                      activebackground="#3a4150", activeforeground=FG, padx=8, pady=4,
+                      font=("Segoe UI", 9)).pack(side="left", padx=3)
+
+    def pick_desktop(self):
+        """Вибір кліками: людина виділяє ярлики прямо на робочому столі, ми читаємо виділення."""
+        import desktop
+        if self.stealth.active:
+            messagebox.showinfo(APP, "Спершу поверни все назад, потім вибирай ярлики.")
+            return
+        self.root.withdraw()                 # щоб вікно Handyman не закривало значки
+        w = tk.Toplevel(self.root)
+        w.title("Вибери ярлики, які ховати")
+        w.configure(bg=BG)
+        w.resizable(False, False)
+        w.attributes("-topmost", True)
+        w.geometry("+%d+%d" % (w.winfo_screenwidth() - 440, 60))
+        tk.Label(w, text="Виділи на робочому столі ярлики, які треба ховати:\n"
+                         "клацай по них, тримаючи Ctrl (або обведи рамкою мишею).\n"
+                         "Потім натисни «Запам'ятати».",
+                 bg=BG, fg=FG, font=("Segoe UI", 10), justify="left").pack(anchor="w", padx=14, pady=(12, 6))
+        live = tk.Label(w, bg="#151820", fg=ACC, font=("Segoe UI", 10), justify="left", wraplength=380,
+                        anchor="w", padx=8, pady=6, width=46, height=6)
+        live.pack(padx=14)
+        files = {n for n, _ in desktop.items()} | set(self.desk.names)
+        cur = {"sel": []}
+
+        def tick():
+            if not w.winfo_exists():
+                return
+            try:
+                sel = desktop.selected_names()
+                err = None
+            except Exception as e:
+                sel, err = [], str(e)
+            cur["sel"] = sel
+            if err:
+                live.configure(text="Не вдалося прочитати стіл: " + err, fg="#e5a073")
+            elif sel:
+                bad = [n for n in sel if n not in files]
+                txt = f"Виділено {len(sel)}: " + ", ".join(sel)
+                if bad:
+                    txt += "\n(не ярлики, їх не сховати: " + ", ".join(bad) + ")"
+                live.configure(text=txt, fg=ACC)
+            else:
+                live.configure(text="Поки нічого не виділено.", fg=DIM)
+            w.after(400, tick)
+
+        def close():
+            w.destroy()
+            self.show()
+            self.render_stealth()
+
+        def remember():
+            chosen = [n for n in cur["sel"] if n in files]
+            if not chosen:
+                messagebox.showinfo(APP, "Виділи хоча б один ярлик на столі.", parent=w)
+                return
+            self.desk.names = set(chosen)
+            self.cfg_set("desk_hide", sorted(chosen))
+            close()
+
+        def clear():
+            self.desk.names = set()
+            self.cfg_set("desk_hide", [])
+            close()
+
+        if self.desk.names:
+            tk.Label(w, text="Зараз ховаю: " + ", ".join(sorted(self.desk.names)), bg=BG, fg=DIM,
+                     font=("Segoe UI", 9), wraplength=400, justify="left").pack(anchor="w", padx=14, pady=(6, 0))
+        if desktop.shows_hidden_files():
+            tk.Label(w, text="⚠ У Провіднику ввімкнено «Показувати приховані файли»: сховані ярлики будуть "
+                             "напівпрозорими. Вимкни: Провідник → Вигляд → Показати → Приховані елементи.",
+                     bg=BG, fg="#e5a073", font=("Segoe UI", 9), wraplength=400, justify="left").pack(anchor="w", padx=14)
+        row = tk.Frame(w, bg=BG)
+        row.pack(pady=10)
+        for text, fn in (("Запам'ятати", remember), ("Очистити список", clear), ("Скасувати", close)):
+            tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
+                      activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
+                      font=("Segoe UI", 9)).pack(side="left", padx=4)
+        w.protocol("WM_DELETE_WINDOW", close)
+        tick()
 
     def toggle_admin(self):
         want = self.admin.get()
@@ -898,8 +917,9 @@ def selftest(out_path):
     if not LITE:
         report["stealth"] = st = selftest_stealth()
         report["desktop"] = dt = selftest_desktop()
+        report["desk_pick"] = dp = selftest_desk_pick()
         report["taskbar"] = tb = selftest_taskbar()
-        ok = ok and st.get("ok", False) and dt.get("ok", False) and tb.get("ok", False)
+        ok = ok and st.get("ok", False) and dt.get("ok", False) and dp.get("ok", False) and tb.get("ok", False)
     report["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)
@@ -945,7 +965,7 @@ def selftest_stealth():
 
 
 def selftest_desktop():
-    """Ширма для столу на тимчасовій папці: ховає все, крім «робочого», і повертає."""
+    """Ширма для столу на тимчасовій папці: ховає вибране й повертає (і після «збою»)."""
     import tempfile
     import desktop
     rep = {}
@@ -954,12 +974,12 @@ def selftest_desktop():
         for n in ("Work.lnk", "Game.lnk", "Hearthstone.url", "desktop.ini"):
             open(os.path.join(d, n), "w").close()
         saved = []
-        cur = desktop.DesktopCurtain(["Work"], True, save=lambda h: saved.__setitem__(slice(None), h), dirs=[d])
+        cur = desktop.DesktopCurtain(["Game", "Hearthstone"], save=lambda h: saved.__setitem__(slice(None), h), dirs=[d])
         rep["items"] = [n for n, _ in desktop.items([d])]
         cur.hide()
         rep["visible_while_hidden"] = [n for n, _ in desktop.items([d])]
         rep["saved"] = len(saved)
-        cur2 = desktop.DesktopCurtain(["Work"], True, saved=list(saved), dirs=[d])   # як після збою
+        cur2 = desktop.DesktopCurtain(["Game"], saved=list(saved), dirs=[d])   # як після збою
         rep["visible_after"] = [n for n, _ in desktop.items([d])]
         rep["desktop_dirs"] = desktop.desktop_dirs()
         rep["ok"] = (rep["items"] == ["Game", "Hearthstone", "Work"] and rep["visible_while_hidden"] == ["Work"]
@@ -968,6 +988,49 @@ def selftest_desktop():
     except Exception as e:
         rep["error"] = repr(e)
         rep["ok"] = False
+    return rep
+
+
+def selftest_desk_pick():
+    """Вибір кліками на справжньому робочому столі: кладемо два ярлики, виділяємо один
+    (як Ctrl+клік), читаємо виділення, ховаємо вибране і повертаємо."""
+    import desktop
+    rep = {}
+    made = []
+    try:
+        d = desktop.known_folder(desktop.FOLDERID_Desktop)
+        for n in ("HandymanPickA.url", "HandymanPickB.url"):
+            p = os.path.join(d, n)
+            with open(p, "w") as f:
+                f.write("[InternetShortcut]\nURL=https://example.com/\n")
+            made.append(p)
+        desktop.refresh(made)
+        rep["listview"] = bool(desktop.desktop_listview())
+        for _ in range(40):
+            if {"HandymanPickA", "HandymanPickB"} <= set(desktop.all_names()):
+                break
+            time.sleep(0.25)
+        rep["on_desktop"] = sorted(n for n in desktop.all_names() if n.startswith("HandymanPick"))
+        desktop.select_for_test({"HandymanPickA"})
+        time.sleep(0.3)
+        rep["selected"] = desktop.selected_names()
+        cur = desktop.DesktopCurtain([n for n in rep["selected"] if n.startswith("HandymanPick")])
+        cur.hide()
+        rep["visible_while_hidden"] = sorted(n for n, _ in desktop.items() if n.startswith("HandymanPick"))
+        cur.show()
+        rep["visible_after"] = sorted(n for n, _ in desktop.items() if n.startswith("HandymanPick"))
+        rep["ok"] = (rep["on_desktop"] == ["HandymanPickA", "HandymanPickB"] and rep["selected"] == ["HandymanPickA"]
+                     and rep["visible_while_hidden"] == ["HandymanPickB"]
+                     and rep["visible_after"] == ["HandymanPickA", "HandymanPickB"])
+    except Exception as e:
+        rep["error"] = repr(e)
+        rep["ok"] = False
+    finally:
+        for p in made:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
     return rep
 
 
