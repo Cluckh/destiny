@@ -9,6 +9,7 @@
 """
 import ctypes
 import os
+import queue
 import threading
 from ctypes import wintypes
 
@@ -96,8 +97,13 @@ def running_apps():
 
 
 class Stealth:
-    def __init__(self, rules, on_change=lambda: None, saved=None, save=lambda hidden: None):
+    def __init__(self, rules, on_change=lambda: None, saved=None, save=lambda hidden: None, extras=()):
         self.rules = list(rules)
+        # extras — ширми для робочого столу й панелі задач: об'єкти з hide()/show().
+        # Вони повільніші за вікна (панель перезапускає Провідник), тож працюють у своєму потоці.
+        self.extras = list(extras)
+        self.busy = False
+        self._jobs = queue.Queue()
         self.on_change, self.save = on_change, save
         self.active = False
         self.hidden = {}        # hwnd -> exe; те, що сховали саме ми
@@ -106,6 +112,7 @@ class Stealth:
         self._wake = threading.Event()
         self._restore_saved(saved or [])
         threading.Thread(target=self._watch, daemon=True).start()
+        threading.Thread(target=self._extras_worker, daemon=True).start()
 
     # ---- якщо минулого разу програма впала з увімкненою ширмою — повертаємо вікна ----
     def _restore_saved(self, saved):
@@ -125,8 +132,25 @@ class Stealth:
             if self.active:
                 self._sweep()
 
-    def set(self, on=None):
-        """on=True — сховати, False — повернути, None — перемкнути."""
+    def _run_extras(self, on):
+        for x in (self.extras if on else reversed(self.extras)):
+            try:
+                x.hide() if on else x.show()
+            except Exception:
+                pass
+
+    def _extras_worker(self):
+        while True:
+            on = self._jobs.get()
+            self.busy = True
+            self.on_change()
+            self._run_extras(on)
+            self.busy = self._jobs.qsize() > 0
+            self.on_change()
+
+    def set(self, on=None, wait=False):
+        """on=True — сховати, False — повернути, None — перемкнути.
+        wait=True — дочекатись, поки повернуться і стіл, і панель (при виході з програми)."""
         with self.lock:
             on = (not self.active) if on is None else bool(on)
             if on == self.active:
@@ -137,6 +161,12 @@ class Stealth:
                 self._sweep()
             else:
                 self._restore()
+        if wait:
+            while self.busy or self._jobs.qsize():
+                threading.Event().wait(0.1)
+            self._run_extras(on)
+        else:
+            self._jobs.put(on)
         self._wake.set()
         self.on_change()
         return on
