@@ -3,6 +3,9 @@
 # https://github.com/Cluckh/destiny/releases/download/handyman-latest/Handyman.exe
 # Той самий файл під старою назвою SofaRemote.exe іде і в старий реліз «sofa-latest»,
 # щоб старі посилання теж давали свіжу версію.
+# Поруч збирається полегшений «Пульт» (Pult.exe: лише вкладка «Загальне», без ширми,
+# своя папка й свій ключ) і кладеться в реліз «pult-latest»:
+# https://github.com/Cluckh/destiny/releases/download/pult-latest/Pult.exe
 name: Handyman (Windows exe)
 
 on:
@@ -40,12 +43,29 @@ jobs:
           --add-data "icon.png;." --add-data "icon-gray.png;." --add-data "icon.ico;."
           handyman.py
 
+      - name: Build Pult.exe (light edition)
+        run: >
+          pyinstaller --noconfirm --onefile --noconsole --name Pult
+          --icon pult/icon.ico --hidden-import pystray._win32
+          --add-data "pult/icon.png;." --add-data "pult/icon.ico;." --add-data "pult/edition.json;."
+          handyman.py
+
       - name: Self-test (real broker, signed command round-trip, stealth)
         shell: pwsh
         run: |
           $p = Start-Process -FilePath dist\Handyman.exe -ArgumentList '--selftest', "$PWD\selftest.json" -Wait -PassThru
           Get-Content selftest.json
           if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
+      - name: Self-test Pult.exe (own folder/port/page, no stealth)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Pult.exe -ArgumentList '--selftest', "$PWD\selftest-pult.json" -Wait -PassThru
+          Get-Content selftest-pult.json
+          if ($p.ExitCode -ne 0) { throw "Pult selftest failed with exit code $($p.ExitCode)" }
+          $r = Get-Content selftest-pult.json -Raw | ConvertFrom-Json
+          if (-not $r.lite -or $r.ipc_port -ne 47652 -or $r.home -notlike '*\Pult' -or $r.pair_url -notlike '*/destiny/pult/#k=*') { throw 'Pult edition settings are wrong' }
+          if ($r.stealth) { throw 'Pult must not include stealth' }
 
       - name: Upgrade test (Sofa Remote → Handyman keeps the pairing key and autostart)
         shell: pwsh
@@ -71,10 +91,32 @@ jobs:
           if (Test-Path (Join-Path $la 'SofaRemote')) { throw 'old folder left behind' }
           Remove-ItemProperty -Path $run -Name Handyman -ErrorAction SilentlyContinue
 
+      - name: Side-by-side test (Pult does not touch Handyman / Sofa Remote)
+        shell: pwsh
+        run: |
+          $la = Join-Path $env:RUNNER_TEMP 'la2'
+          New-Item -ItemType Directory -Force (Join-Path $la 'SofaRemote') | Out-Null
+          '{"key": "BBBBBBBBBBBBBBBBBBBBBB"}' | Set-Content -Encoding utf8 (Join-Path $la 'SofaRemote\config.json')
+          $env:LOCALAPPDATA = $la
+          $p = Start-Process -FilePath dist\Pult.exe -PassThru
+          $p.WaitForExit(60000) | Out-Null
+          Start-Sleep -Seconds 8
+          Get-Process Pult -ErrorAction SilentlyContinue | Stop-Process -Force
+          $cfg = Get-Content (Join-Path $la 'Pult\config.json') -Raw | ConvertFrom-Json
+          "pultKey=$($cfg.key) sofaDir=$(Test-Path (Join-Path $la 'SofaRemote')) exe=$(Test-Path (Join-Path $la 'Pult\Pult.exe'))"
+          if (-not $cfg.key -or $cfg.key -eq 'BBBBBBBBBBBBBBBBBBBBBB') { throw 'Pult must have its own key' }
+          if (-not (Test-Path (Join-Path $la 'SofaRemote'))) { throw 'Pult removed the Sofa Remote folder' }
+          if (-not (Test-Path (Join-Path $la 'Pult\Pult.exe'))) { throw 'Pult did not install itself' }
+
       - uses: actions/upload-artifact@v4
         with:
           name: Handyman
           path: handyman-pc/dist/Handyman.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pult
+          path: handyman-pc/dist/Pult.exe
 
       - name: Publish to releases handyman-latest (+ sofa-latest)
         if: github.ref == 'refs/heads/main'
@@ -90,4 +132,9 @@ jobs:
           Copy-Item dist\Handyman.exe dist\SofaRemote.exe
           gh release view sofa-latest *> $null
           if ($LASTEXITCODE -eq 0) { gh release upload sofa-latest dist\SofaRemote.exe --clobber }
+          gh release view pult-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create pult-latest --title "Пульт для ПК" --notes "Полегшений пульт: завантаж Pult.exe і запусти. Інструкція: handyman-pc/pult/README.md"
+          }
+          gh release upload pult-latest dist\Pult.exe --clobber
           exit 0

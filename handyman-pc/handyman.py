@@ -26,27 +26,47 @@ from tkinter import messagebox
 
 import core
 
-APP = "Handyman"
-IPC_PORT = 47651                     # через нього другий запуск будить перший
+
+def resource(name):
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
+# ---------- збірка: повний Handyman або полегшений «Пульт» ----------
+# Пульт (Pult.exe) — той самий код, але лише вкладка «Загальне», без ширми.
+# Він має власну папку, ключ, порт, автозапуск і ярлик, тож може стояти поруч із Handyman.
+# Яку збірку робимо, вирішує файл edition.json, що кладеться всередину exe (див. pult/).
+def _edition():
+    for path in (resource("edition.json"), os.environ.get("HANDYMAN_EDITION", "")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+ED = _edition()
+LITE = bool(ED.get("lite"))
+APP = ED.get("app", "Handyman")                  # назва у вікні, треї, ярлику
+SLUG = ED.get("slug", "Handyman")                # папка, exe, автозапуск (лише латиниця)
+IPC_PORT = int(ED.get("ipc_port", 47651))        # через нього другий запуск будить перший
+if ED.get("page_url"):
+    core.PAGE_URL = ED["page_url"]
 FROZEN = getattr(sys, "frozen", False)
 EXE = sys.executable if FROZEN else os.path.abspath(__file__)
 APPDATA = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-HOME = os.path.join(APPDATA, "Handyman")
+HOME = os.path.join(APPDATA, SLUG)
 CFG = os.path.join(HOME, "config.json")
-INSTALLED_EXE = os.path.join(HOME, "Handyman.exe")
+INSTALLED_EXE = os.path.join(HOME, SLUG + ".exe")
 OLD_HOME = os.path.join(APPDATA, "SofaRemote")      # стара назва: Sofa Remote
-RUN_NAME, OLD_RUN_NAME = "Handyman", "SofaRemote"
+RUN_NAME, OLD_RUN_NAME = SLUG, "SofaRemote"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NO_WINDOW = 0x08000000
 
 BG, FG, DIM, ACC = "#0f1115", "#e8e6e3", "#6b7180", "#c9a227"
 HOTKEY_LABEL = "Ctrl+Alt+H"
 _cfg_lock = threading.Lock()
-
-
-def resource(name):
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, name)
 
 
 # ---------- налаштування ----------
@@ -99,11 +119,14 @@ def ipc_server(q):
 
 # ---------- встановлення, ярлик, автозапуск ----------
 def make_shortcut(target):
-    ps = ("$d=[Environment]::GetFolderPath('Desktop');"
-          "Remove-Item -LiteralPath (Join-Path $d 'Sofa Remote.lnk') -ErrorAction SilentlyContinue;"
-          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Handyman.lnk'));"
+    old = "" if LITE else \
+        "Remove-Item -LiteralPath (Join-Path $d 'Sofa Remote.lnk') -ErrorAction SilentlyContinue;"
+    desc = "Пульт: керувати комп'ютером з телефона" if LITE else \
+        "Мультитул для ПК: пульт з телефона, ширма і т. д."
+    ps = ("$d=[Environment]::GetFolderPath('Desktop');" + old +
+          f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d '{APP}.lnk'));"
           f"$s.TargetPath='{target}';$s.WorkingDirectory='{os.path.dirname(target)}';"
-          f"$s.IconLocation='{target},0';$s.Description='Мультитул для ПК: пульт з телефона, ширма і т. д.';$s.Save()")
+          f"$s.IconLocation='{target},0';$s.Description='{desc}';$s.Save()")
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                    creationflags=NO_WINDOW, check=False)
 
@@ -124,7 +147,8 @@ def self_install():
             time.sleep(0.5)
     else:
         return False
-    migrate_from_sofa()
+    if not LITE:                      # Пульт нічого не забирає в Sofa Remote / Handyman
+        migrate_from_sofa()
     make_shortcut(INSTALLED_EXE)
     subprocess.Popen([INSTALLED_EXE, "--installed"], close_fds=True)
     return True
@@ -194,12 +218,14 @@ class App:
         self.inp.mag_setup()
         self.relay = None
         self.last_cmd = 0.0
-        from stealth import Stealth, hotkey_thread
-        if "stealth_rules" not in self.cfg:
-            self.cfg["stealth_rules"] = list(core.DEFAULT_STEALTH_RULES)
-        self.stealth = Stealth(self.cfg["stealth_rules"], on_change=lambda: self.q.put("stealth"),
-                               saved=self.cfg.get("stealth_hidden"), save=self.save_hidden)
-        self.hotkey_ok = hotkey_thread(lambda: self.q.put("toggle_stealth"))
+        self.stealth = None
+        if not LITE:
+            from stealth import Stealth, hotkey_thread
+            if "stealth_rules" not in self.cfg:
+                self.cfg["stealth_rules"] = list(core.DEFAULT_STEALTH_RULES)
+            self.stealth = Stealth(self.cfg["stealth_rules"], on_change=lambda: self.q.put("stealth"),
+                                   saved=self.cfg.get("stealth_hidden"), save=self.save_hidden)
+            self.hotkey_ok = hotkey_thread(lambda: self.q.put("toggle_stealth"))
 
         self.root = tk.Tk()
         self.root.title(APP)
@@ -221,7 +247,7 @@ class App:
 
     def build(self):
         r = self.root
-        tk.Label(r, text="🛠  Handyman", bg=BG, fg=FG, font=("Segoe UI", 16, "bold")).pack(pady=(16, 2))
+        tk.Label(r, text=("🛋  " if LITE else "🛠  ") + APP, bg=BG, fg=FG, font=("Segoe UI", 16, "bold")).pack(pady=(16, 2))
         tk.Label(r, text="Відскануй камерою телефона — і керуй ПК з дивана",
                  bg=BG, fg=DIM, font=("Segoe UI", 10)).pack()
         self.qr_label = tk.Label(r, bg="white", bd=0)
@@ -231,6 +257,14 @@ class App:
         self.code_label.bind("<Button-1>", lambda e: self.copy_link())
         tk.Label(r, text="(клац — скопіювати посилання)", bg=BG, fg=DIM, font=("Segoe UI", 8)).pack()
 
+        if not LITE:
+            self.build_stealth()
+        self.status = tk.Label(r, text="Підключаюсь…", bg=BG, fg=DIM, font=("Segoe UI", 10))
+        self.status.pack(pady=(10, 4))
+        self.build_bottom()
+
+    def build_stealth(self):
+        r = self.root
         # ---- Ширма: сховати ігри й усе зайве перед демонстрацією екрана ----
         box = tk.Frame(r, bg="#171a20", padx=12, pady=10)
         box.pack(fill="x", padx=16, pady=(12, 0))
@@ -246,9 +280,9 @@ class App:
                   activebackground="#3a4150", activeforeground=FG, padx=10, pady=2,
                   font=("Segoe UI", 9)).pack()
         self.render_stealth()
-        self.status = tk.Label(r, text="Підключаюсь…", bg=BG, fg=DIM, font=("Segoe UI", 10))
-        self.status.pack(pady=(10, 4))
 
+    def build_bottom(self):
+        r = self.root
         self.auto = tk.BooleanVar(value=autostart_get())
         tk.Checkbutton(r, text="Запускати разом з Windows (у треї)", variable=self.auto,
                        command=lambda: autostart_set(self.auto.get()), bg=BG, fg=FG,
@@ -280,6 +314,8 @@ class App:
 
     def render_stealth(self):
         st = self.stealth
+        if st is None:
+            return
         if st.active:
             self.stealth_btn.configure(text="👀  Повернути все назад", bg="#2c3b2a", fg="#9be08a",
                                        activebackground="#3a4a38", activeforeground="#9be08a")
@@ -391,7 +427,7 @@ class App:
 
     def shortcut(self):
         make_shortcut(EXE)
-        messagebox.showinfo(APP, "Ярлик «Handyman» тепер на робочому столі.")
+        messagebox.showinfo(APP, f"Ярлик «{APP}» тепер на робочому столі.")
 
     def rekey(self):
         if not messagebox.askyesno(APP, "Створити новий ключ?\n\nСтарий пульт на телефоні перестане "
@@ -404,7 +440,8 @@ class App:
 
     def quit(self):
         try:
-            self.stealth.set(False)     # ніколи не лишаємо програми невидимими
+            if self.stealth:
+                self.stealth.set(False)     # ніколи не лишаємо програми невидимими
         except Exception:
             pass
         try:
@@ -419,11 +456,12 @@ class App:
         try:
             import pystray
             from PIL import Image
-            icon = pystray.Icon("Handyman", Image.open(resource("icon.png")), APP, menu=pystray.Menu(
-                pystray.MenuItem("Показати QR", lambda: self.q.put("show"), default=True),
-                pystray.MenuItem(f"Сховати зайве ({HOTKEY_LABEL})", lambda: self.q.put("toggle_stealth"),
-                                 checked=lambda item: self.stealth.active),
-                pystray.MenuItem("Вийти", lambda: self.q.put("quit"))))
+            items = [pystray.MenuItem("Показати QR", lambda: self.q.put("show"), default=True)]
+            if self.stealth:
+                items.append(pystray.MenuItem(f"Сховати зайве ({HOTKEY_LABEL})", lambda: self.q.put("toggle_stealth"),
+                                              checked=lambda item: self.stealth.active))
+            items.append(pystray.MenuItem("Вийти", lambda: self.q.put("quit")))
+            icon = pystray.Icon(SLUG, Image.open(resource("icon.png")), APP, menu=pystray.Menu(*items))
             icon.run_detached()
             return icon
         except Exception:
@@ -438,7 +476,7 @@ class App:
                 elif m == "quit":
                     self.quit()
                     return
-                elif m == "toggle_stealth":
+                elif m == "toggle_stealth" and self.stealth:
                     self.stealth.set(None)
                 elif m == "stealth":
                     self.render_stealth()
@@ -462,9 +500,10 @@ def selftest(out_path):
     from PIL import Image
     import winput
     from relay import Relay
-    report = {}
+    report = {"app": APP, "lite": LITE, "home": HOME, "ipc_port": IPC_PORT, "pair_url": core.pair_url("KEY")}
     Image.open(resource("icon.png")).load()
-    Image.open(resource("icon-gray.png")).load()
+    if not LITE:
+        Image.open(resource("icon-gray.png")).load()
     qrcode.make(core.pair_url(core.new_key())).get_image()
     report["winput_keys"] = len(winput.KEYS)
 
@@ -500,8 +539,9 @@ def selftest(out_path):
     r.stop()
     report["got"] = probe.got
     ok = probe.got == [["move", 3, 4], ["key", "alt+tab"]]
-    report["stealth"] = st = selftest_stealth()
-    ok = ok and st.get("ok", False)
+    if not LITE:
+        report["stealth"] = st = selftest_stealth()
+        ok = ok and st.get("ok", False)
     report["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)
@@ -557,7 +597,7 @@ def probe_window(title):
 
 def main():
     if sys.platform != "win32":
-        sys.exit("Handyman працює тільки на Windows.")
+        sys.exit(f"{APP} працює тільки на Windows.")
     args = sys.argv[1:]
     if args[:1] == ["--probe-window"]:
         probe_window(args[1] if len(args) > 1 else "probe")

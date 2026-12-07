@@ -1,8 +1,10 @@
 // Спільні шматки інтерфейсу для всіх вкладок: тачпад, повзунок чутливості, звук.
 
+// Полегшений «Пульт» (/pult/) тримає свій ключ окремо, щоб не затерти спарений Handyman на тому ж телефоні.
+const NS = (document.documentElement.dataset.edition || 'sofa') + '.';
 export const store = {
-  get(k, d) { try { const v = localStorage.getItem('sofa.' + k); return v === null ? d : v; } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem('sofa.' + k, v); } catch (e) { /* приватний режим */ } },
+  get(k, d) { try { const v = localStorage.getItem(NS + k); return v === null ? d : v; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(NS + k, v); } catch (e) { /* приватний режим */ } },
 };
 
 export const h = (tag, attrs = {}, ...kids) => {

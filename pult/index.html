@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="uk" data-edition="pult">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Пульт">
+<meta name="theme-color" content="#0f1115">
+<meta name="robots" content="noindex">
+<title>Пульт</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
+html,body{margin:0;height:100%;background:#0f1115;color:#e8e6e3;font:15px -apple-system,system-ui,sans-serif;overscroll-behavior:none;overflow:hidden}
+body{display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top) + 6px) 10px calc(env(safe-area-inset-bottom) + 6px)}
+#main,#pair{flex:1;display:flex;flex-direction:column;gap:8px;min-height:0}
+[hidden]{display:none!important}
+button,.zone,.pad,.sens{-webkit-user-select:none;user-select:none}
+
+header{display:flex;align-items:center;gap:8px}
+#tabs{flex:1;display:flex;gap:4px;background:#171a20;border-radius:12px;padding:3px;overflow-x:auto;scrollbar-width:none}
+#tabs button{flex:1;white-space:nowrap;padding:8px 10px;border:0;border-radius:9px;background:none;color:#7a8090;font-size:14px}
+#title{flex:1;font-size:17px;padding-left:4px}
+#tabs button.on{background:#2a2f3a;color:#e8e6e3}
+#status{display:flex;align-items:center;gap:6px;font-size:11px;color:#5a6070;max-width:30%}
+#pc-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#dot{flex:none;width:9px;height:9px;border-radius:50%;background:#555}
+#dot.ok{background:#3c6;box-shadow:0 0 6px #3c6}#dot.wait{background:#c9a227}#dot.off{background:#e55}
+#unpair{flex:none;border:0;background:none;color:#5a6070;font-size:18px;padding:4px}
+
+#view{flex:1;display:flex;min-height:0}
+.pane{flex:1;display:flex;flex-direction:column;gap:8px;min-height:0}
+.sens{display:flex;align-items:center;gap:10px;font-size:12px;color:#5a6070;padding:0 4px}
+.sens input{flex:1}
+.pad{flex:4;min-height:150px;border-radius:18px;background:#1a1d24;border:1px solid #2a2f3a;touch-action:none;display:flex;align-items:center;justify-content:center;color:#4a5060;font-size:13px;line-height:1.7;text-align:center}
+.row{display:flex;gap:6px}
+.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+button{flex:1;padding:12px 0;border:0;border-radius:12px;background:#1f232b;color:#9aa0ae;font-size:15px;touch-action:manipulation}
+button:active,button.hit{background:#3a4150}
+button.on{background:#2c3b2a;color:#9be08a}
+.media button{font-size:18px;padding:9px 0}
+.type input{flex:4;min-width:0;padding:11px 12px;border-radius:12px;border:1px solid #2a2f3a;background:#151820;color:#e8e6e3;font-size:16px}
+.type .go{flex:1;background:#2a2418;color:#c9a227}
+
+
+#pair{justify-content:center;align-items:center;text-align:center;padding:0 12px}
+#pair img{width:96px;height:96px;border-radius:22px}
+#pair h1{margin:6px 0 0;font-size:24px}
+#pair p{color:#9aa0ae;line-height:1.5;margin:4px 0;max-width:340px}
+#pair form{display:flex;flex-direction:column;gap:8px;width:100%;max-width:340px;margin-top:10px}
+#pair input{padding:13px;border-radius:12px;border:1px solid #2a2f3a;background:#151820;color:#e8e6e3;font:16px ui-monospace,Menlo,monospace;text-align:center}
+#pair button{background:#2a2418;color:#c9a227}
+#pair .dl{font-size:13px;color:#6b7180}#pair a{color:#c9a227}
+#pair-msg{color:#e5a073!important;min-height:1.5em}
+</style>
+<!-- Пульт — полегшений Handyman: той самий код з ../handyman/, лише вкладка «Загальне» -->
+<script src="../handyman/mqtt.min.js"></script>
+<script type="module" src="../handyman/app.js"></script>
+</head>
+<body>
+<div id="pair" hidden>
+  <img src="./icon-192.png" alt="">
+  <h1>Пульт</h1>
+  <p>Запусти <b>Пульт</b> на комп'ютері і наведи камеру телефона на QR-код.</p>
+  <p>Або введи код, що під QR-кодом:</p>
+  <form id="pair-form">
+    <input id="pair-code" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="abcd efgh ijkl …">
+    <button type="submit">Під'єднати</button>
+  </form>
+  <p id="pair-msg"></p>
+  <p class="dl">Ще немає програми на ПК? <a href="https://github.com/Cluckh/destiny/releases/download/pult-latest/Pult.exe">Завантажити Pult.exe</a> (Windows)</p>
+</div>
+<div id="main" hidden>
+  <header>
+    <nav id="tabs"></nav>
+    <b id="title" hidden>Пульт</b>
+    <i id="hide" hidden></i>
+    <div id="status"><i id="dot"></i><span id="pc-name">…</span></div>
+    <button id="unpair" type="button" title="Відв'язати">⏏</button>
+  </header>
+  <div id="view"></div>
+</div>
+</body>
+</html>
