@@ -11,6 +11,7 @@ import ctypes
 import os
 import queue
 import threading
+import time
 from ctypes import wintypes
 
 import core
@@ -33,6 +34,7 @@ user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -122,7 +124,7 @@ class Stealth:
             except (ValueError, TypeError, IndexError):
                 continue
             if user32.IsWindow(hwnd) and not user32.IsWindowVisible(hwnd) and exe_of(_pid(hwnd)) == exe:
-                user32.ShowWindow(hwnd, SW_SHOWNA)
+                user32.ShowWindowAsync(hwnd, SW_SHOWNA)
         if saved:
             self.save([])
 
@@ -186,8 +188,14 @@ class Stealth:
             return
         exes = {hwnd: exe for hwnd, _, exe, _ in wins}
         before = len(self.hidden)
+        # Async: завислий PokerStars чи гра не мають заморозити Handyman
         for hwnd in hit:
-            user32.ShowWindow(hwnd, SW_HIDE)
+            user32.ShowWindowAsync(hwnd, SW_HIDE)
+        for _ in range(10):
+            if not any(user32.IsWindowVisible(h) for h in hit):
+                break
+            time.sleep(0.05)
+        for hwnd in hit:
             if user32.IsWindowVisible(hwnd):
                 self.failed.add(exes[hwnd])
             else:
@@ -198,7 +206,7 @@ class Stealth:
     def _restore(self):
         for hwnd in reversed(list(self.hidden)):
             if user32.IsWindow(hwnd):
-                user32.ShowWindow(hwnd, SW_SHOWNA)
+                user32.ShowWindowAsync(hwnd, SW_SHOWNA)
         self.hidden.clear()
         self.save([])
 

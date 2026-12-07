@@ -19,6 +19,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: handyman-pc
@@ -52,7 +53,12 @@ jobs:
       - name: Self-test (real broker, signed command round-trip, stealth)
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist\Handyman.exe -ArgumentList '--selftest', "$PWD\selftest.json" -Wait -PassThru
+          $p = Start-Process -FilePath dist\Handyman.exe -ArgumentList '--selftest', "$PWD\selftest.json" -PassThru
+          if (-not $p.WaitForExit(300000)) {
+            Get-Content selftest.json -ErrorAction SilentlyContinue
+            Get-Process Handyman -ErrorAction SilentlyContinue | Stop-Process -Force
+            throw 'selftest hung (see _running above)'
+          }
           Get-Content selftest.json
           if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
 
