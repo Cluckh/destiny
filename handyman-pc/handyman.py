@@ -729,8 +729,8 @@ class App:
             tk.Label(w, text="Зараз ховаю: " + ", ".join(sorted(self.desk.names)), bg=BG, fg=DIM,
                      font=("Segoe UI", 9), wraplength=400, justify="left").pack(anchor="w", padx=14, pady=(6, 0))
         if desktop.shows_hidden_files():
-            tk.Label(w, text="⚠ У Провіднику ввімкнено «Показувати приховані файли»: сховані ярлики будуть "
-                             "напівпрозорими. Вимкни: Провідник → Вигляд → Показати → Приховані елементи.",
+            tk.Label(w, text="ℹ У Провіднику ввімкнено «Показувати приховані елементи». На час ширми я його "
+                             "вимикатиму, а потім поверну як було.",
                      bg=BG, fg="#e5a073", font=("Segoe UI", 9), wraplength=400, justify="left").pack(anchor="w", padx=14)
         row = tk.Frame(w, bg=BG)
         row.pack(pady=10)
@@ -980,15 +980,20 @@ def selftest_desktop():
         for n in ("Work.lnk", "Game.lnk", "Hearthstone.url", "desktop.ini"):
             open(os.path.join(d, n), "w").close()
         saved = []
+        orig_show = desktop.shows_hidden_files()
+        desktop.set_show_hidden(True)   # як у людини: показ прихованих увімкнено
         cur = desktop.DesktopCurtain(["Game", "Hearthstone"], save=lambda h: saved.__setitem__(slice(None), h), dirs=[d])
         rep["items"] = [n for n, _ in desktop.items([d])]
         cur.hide()
         rep["visible_while_hidden"] = [n for n, _ in desktop.items([d])]
-        rep["saved"] = len(saved)
+        rep["saved"] = len([p for p in saved if p != desktop.SHOWHIDDEN_MARK])
+        rep["showhidden_off_while_hidden"] = not desktop.shows_hidden_files()
         cur2 = desktop.DesktopCurtain(["Game"], saved=list(saved), dirs=[d])   # як після збою
         rep["visible_after"] = [n for n, _ in desktop.items([d])]
         rep["desktop_dirs"] = desktop.desktop_dirs()
-        rep["ok"] = (rep["items"] == ["Game", "Hearthstone", "Work"] and rep["visible_while_hidden"] == ["Work"]
+        rep["showhidden_restored"] = desktop.shows_hidden_files()
+        desktop.set_show_hidden(orig_show)
+        rep["ok"] = (rep["showhidden_off_while_hidden"] and rep["showhidden_restored"] and rep["items"] == ["Game", "Hearthstone", "Work"] and rep["visible_while_hidden"] == ["Work"]
                      and rep["saved"] == 2 and rep["visible_after"] == rep["items"] and not cur2.hidden
                      and bool(rep["desktop_dirs"]))
     except Exception as e:

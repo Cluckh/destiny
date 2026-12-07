@@ -102,6 +102,61 @@ def shows_hidden_files():
         return False
 
 
+ADV = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+SHOWHIDDEN_MARK = "::showhidden"   # у збереженому списку: ми тимчасово вимкнули показ прихованих
+
+
+def set_show_hidden(on):
+    """Тимчасово вмикає/вимикає «Показувати приховані елементи» Провідника і оновлює вікна."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, ADV, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "Hidden", 0, winreg.REG_DWORD, 1 if on else 2)
+    except OSError:
+        return False
+    refresh_views()
+    return True
+
+
+def refresh_views():
+    """Змушує стіл і відкриті вікна Провідника перечитати налаштування (як F5)."""
+    shell32.SHChangeNotify(SHCNE_ASSOCCHANGED, 0x1000, None, None)   # SHCNF_FLUSHNOWAIT
+    try:
+        views = []
+        lv = desktop_listview()
+        if lv:
+            views.append(user32.GetParent(lv))
+        top = None
+        while True:
+            top = user32.FindWindowExW(None, top, "CabinetWClass", None)
+            if not top:
+                break
+            v = _find_child(top, "SHELLDLL_DefView")
+            if v:
+                views.append(v)
+        for v in views:
+            try:
+                _send(v, 0x0111, 28931, 0, 1000)   # WM_COMMAND «Оновити»
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _find_child(parent, cls):
+    found = []
+    CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    buf = ctypes.create_unicode_buffer(64)
+
+    def cb(h, _):
+        user32.GetClassNameW(h, buf, 64)
+        if buf.value == cls:
+            found.append(h)
+            return False
+        return True
+    user32.EnumChildWindows(parent, CB(cb), 0)
+    return found[0] if found else None
+
+
 def refresh(paths=()):
     for p in paths:
         shell32.SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, ctypes.c_wchar_p(p), None)
@@ -145,12 +200,20 @@ class DesktopCurtain:
                 changed.append(path)
             else:
                 self.failed.append(name)
+        # якщо в Провіднику ввімкнено показ прихованих, сховані ярлики лише тьмяніють —
+        # тож на час ширми вимикаємо цей показ, а потім повертаємо як було
+        if changed and shows_hidden_files() and set_show_hidden(False):
+            self.hidden.append(SHOWHIDDEN_MARK)
         self.save(list(self.hidden))
         refresh(changed)
 
     def show(self):
         back = []
+        if SHOWHIDDEN_MARK in self.hidden:
+            set_show_hidden(True)
         for p in self.hidden:
+            if p == SHOWHIDDEN_MARK:
+                continue
             if set_hidden(p, False):
                 back.append(p)
         self.hidden = []
@@ -172,6 +235,10 @@ user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
 user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
                                        wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
 SMTO_ABORTIFHUNG = 0x2
+user32.GetParent.restype = wintypes.HWND
+user32.GetParent.argtypes = [wintypes.HWND]
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.EnumChildWindows.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.LPARAM]
 
 
 def _send(hwnd, msg, wp, lp, timeout_ms=2000):
