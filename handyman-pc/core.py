@@ -1,5 +1,7 @@
 """
-Протокол Sofa Remote: ключ, кімната, підпис і перевірка команд, розбір команд.
+Протокол пульта Handyman (раніше Sofa Remote): ключ, кімната, підпис і перевірка команд,
+розбір команд. Назви кімнат і топіків «sofa/…» лишились старими навмисно:
+так уже спарені телефони працюють і після перейменування.
 Тут немає нічого від Windows, тому цей файл можна тестувати будь-де.
 
 Як це працює:
@@ -19,7 +21,7 @@ import time
 VERSION = "2.1"
 # ПК тримає з'єднання з обома брокерами одразу; телефон бере той, що відповів першим.
 BROKERS = [("broker.hivemq.com", 8883), ("broker.emqx.io", 8883)]
-PAGE_URL = "https://cluckh.github.io/destiny/sofa/"
+PAGE_URL = "https://cluckh.github.io/destiny/handyman/"
 MAX_SKEW_MS = 90_000      # допустима різниця годинників телефона і ПК
 MAX_SESSIONS = 64
 
@@ -92,7 +94,7 @@ class Verifier:
         return [c for c in cmds[:64] if isinstance(c, dict)]
 
 
-# Що ховає режим «Ширма» з коробки. Людина змінює список у вікні Sofa Remote на ПК.
+# Що ховає режим «Ширма» з коробки. Людина змінює список у вікні Handyman на ПК.
 DEFAULT_STEALTH_RULES = ["pokerstars", "steam", "epicgameslauncher", "battle.net"]
 
 

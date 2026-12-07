@@ -1,4 +1,4 @@
-// Sofa Remote: оболонка з вкладками.
+// Handyman (раніше Sofa Remote): оболонка пульта з вкладками.
 // Щоб додати пульт для нової гри: створи tabs/<гра>.js за зразком tabs/brante.js
 // і допиши його в масив TABS нижче. Більше нічого міняти не треба.
 import { Link, normalizeKey } from './link.js';
@@ -51,7 +51,7 @@ async function start() {
   const link = await new Link(key, {
     onConn: ({ net, pc }) => {
       dot.className = !net ? 'off' : pc && pc.on ? 'ok' : 'wait';
-      dot.title = !net ? 'Немає інтернету' : pc && pc.on ? `ПК ${pc.host || ''} на зв'язку` : 'Чекаю на ПК: запусти Sofa Remote';
+      dot.title = !net ? 'Немає інтернету' : pc && pc.on ? `ПК ${pc.host || ''} на зв'язку` : 'Чекаю на ПК: запусти Handyman';
       $('pc-name').textContent = pc && pc.on ? pc.host || 'ПК' : net ? 'ПК не запущено' : 'немає мережі';
     },
     onState: (st) => stateFns.forEach((fn) => fn(st)),

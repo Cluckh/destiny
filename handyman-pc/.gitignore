@@ -1,0 +1,4 @@
+__pycache__/
+handyman-pc/build/
+handyman-pc/dist/
+*.spec

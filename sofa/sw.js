@@ -1,32 +1,11 @@
-// Окремий service worker для пульта: scope /destiny/sofa/ вужчий за кореневий,
-// тож сторінки пульта обслуговує саме він. Network-first: оновлення видно одразу,
-// кеш — щоб пульт відкривався навіть при поганому інтернеті.
-const CACHE = 'sofa-v2';
-const ASSETS = ['./', './index.html', './app.js', './link.js', './pad.js', './tabs/general.js', './tabs/brante.js',
-  './mqtt.min.js', './manifest.json', './icon-192.png', './apple-touch-icon.png'];
-
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).catch(() => {}).then(() => self.skipWaiting()));
-});
-
+// Старий service worker Sofa Remote: прибирає свій кеш і знімає себе,
+// щоб старі закладки на телефоні просто переходили на ../handyman/.
+self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('sofa-') && k !== CACHE).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  e.respondWith(
-    fetch(req).then((res) => {
-      if (res && res.ok) {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy));
-      }
-      return res;
-    }).catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || (req.mode === 'navigate' ? caches.match('./index.html') : undefined)))
-  );
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k.startsWith('sofa-')).map((k) => caches.delete(k)));
+    await self.registration.unregister();
+    for (const c of await self.clients.matchAll({ type: 'window' })) c.navigate(c.url);
+  })());
 });
