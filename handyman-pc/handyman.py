@@ -1006,6 +1006,10 @@ def probe_window(title):
 def main():
     if sys.platform != "win32":
         sys.exit(f"{APP} працює тільки на Windows.")
+    # Усе, що ми запускаємо (свою нову копію, задачу через PowerShell, UAC), має бути окремою
+    # програмою, а не «дочірнім процесом» PyInstaller. Інакше дитина бере тимчасову папку
+    # _MEI батька, а батько при виході її видаляє → «Failed to load Python DLL ... _MEI…».
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     args = sys.argv[1:]
     if args[:1] == ["--respawn-test"]:      # для CI: перезапуск себе, як після «права адміна»
         respawn_later("--probe-window", "RespawnProbe")
