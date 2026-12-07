@@ -95,12 +95,18 @@ def explorer_running():
 
 def apply(snap, restart=True):
     """Записує знімок і перезапускає Провідник, щоб панель його підхопила.
-    Провідник при «аварійному» завершенні Windows перезапускає сама (AutoRestartShell),
+    Провідник після примусового завершення Windows перезапускає сама (AutoRestartShell),
     і він стартує зі звичайними правами, навіть якщо Handyman працює від адміна."""
-    _write(snap)
     if not restart:
+        _write(snap)
         return
+    # спершу зупиняємо Провідник: живий він може переписати реєстр своєю панеллю
     subprocess.run(["taskkill", "/F", "/IM", "explorer.exe"], capture_output=True, creationflags=NO_WINDOW)
+    for _ in range(20):
+        if not explorer_running():
+            break
+        time.sleep(0.1)
+    _write(snap)
     for _ in range(50):          # до ~7 с чекаємо, поки Windows підніме Провідник сама
         time.sleep(0.15)
         if explorer_running():

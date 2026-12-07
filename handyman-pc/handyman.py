@@ -790,13 +790,14 @@ def selftest_taskbar():
         orig = taskbar.capture()
         rep["pins"] = taskbar.pinned_names(orig)
         work = json.loads(json.dumps(orig))
-        work["links"]["HandymanSelftest.lnk"] = "eA=="
+        work["values"].append(["HandymanSelftest", 1, "x"])     # 1 = REG_SZ
         swapped = []
         home = tempfile.mkdtemp()
         cur = taskbar.TaskbarCurtain(home, orig, work, True, set_swapped=swapped.append)
         rep["explorer_before"] = taskbar.explorer_running()
         cur.hide()
-        rep["after_hide_has_test_pin"] = "HandymanSelftest" in taskbar.pinned_names(taskbar.capture())
+        rep["hide_error"] = cur.error
+        rep["after_hide_has_test_value"] = any(v[0] == "HandymanSelftest" for v in taskbar.capture()["values"])
         for _ in range(30):
             if taskbar.explorer_running():
                 break
@@ -807,7 +808,7 @@ def selftest_taskbar():
         rep["backups"] = len(os.listdir(os.path.join(home, "backups")))
         rep["swapped"] = swapped
         rep["error"] = cur.error
-        rep["ok"] = (rep["after_hide_has_test_pin"] and rep["restored"] and rep["backups"] == 2
+        rep["ok"] = (rep["after_hide_has_test_value"] and rep["restored"] and rep["backups"] == 2
                      and swapped == [True, False] and not cur.error
                      and (rep["explorer_after_restart"] or not rep["explorer_before"]))
     except Exception as e:
