@@ -54,6 +54,7 @@ jobs:
           New-Item -ItemType Directory -Force (Join-Path $la 'SofaRemote') | Out-Null
           '{"key": "AAAAAAAAAAAAAAAAAAAAAA", "stealth_rules": ["pokerstars"]}' | Set-Content -Encoding utf8 (Join-Path $la 'SofaRemote\config.json')
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }
           New-ItemProperty -Path $run -Name SofaRemote -Value '"x" --hidden' -Force | Out-Null
           $env:LOCALAPPDATA = $la
           $p = Start-Process -FilePath dist\Handyman.exe -PassThru
