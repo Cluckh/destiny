@@ -29,8 +29,8 @@ def brokers_from_env():
 
 
 class Relay:
-    def __init__(self, key, inp, on_status=lambda s: None, on_command=lambda: None):
-        self.key, self.inp = key, inp
+    def __init__(self, key, inp, on_status=lambda s: None, on_command=lambda: None, stealth=None):
+        self.key, self.inp, self.stealth = key, inp, stealth
         self.on_status, self.on_command = on_status, on_command
         self.cmd_topic, self.state_topic = core.topics(key)
         self.verifier = core.Verifier(key)
@@ -41,8 +41,9 @@ class Relay:
     # ---- стан ПК, який бачить телефон (зелена крапка, лупа) ----
     def state_payload(self, online=True):
         mag = bool(online and self.inp.mag_on())
-        return core.envelope(self.key, {"t": int(time.time() * 1000), "on": online,
-                                        "mag": mag, "v": core.VERSION, "host": self.host})
+        hide = bool(online and self.stealth is not None and self.stealth.active)
+        return core.envelope(self.key, {"t": int(time.time() * 1000), "on": online, "mag": mag,
+                                        "hide": hide, "v": core.VERSION, "host": self.host})
 
     def publish_state(self):
         payload = self.state_payload()
@@ -107,10 +108,13 @@ class Relay:
             changed = False
             for cmd in cmds:
                 try:
-                    changed |= core.dispatch(cmd, self.inp)
+                    changed |= core.dispatch(cmd, self.inp, self.stealth)
                 except Exception:
                     pass
         self.on_command()
         if changed:
             # лупа запускається не миттєво — даємо їй мить, потім розсилаємо стан
             threading.Timer(0.9, self.publish_state).start()
+
+    def publish_state_soon(self):
+        threading.Timer(0.1, self.publish_state).start()

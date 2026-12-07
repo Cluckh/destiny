@@ -33,6 +33,8 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NO_WINDOW = 0x08000000
 
 BG, FG, DIM, ACC = "#0f1115", "#e8e6e3", "#6b7180", "#c9a227"
+HOTKEY_LABEL = "Ctrl+Alt+H"
+_cfg_lock = threading.Lock()
 
 
 def resource(name):
@@ -54,9 +56,12 @@ def load_cfg():
 
 
 def save_cfg(cfg):
-    os.makedirs(HOME, exist_ok=True)
-    with open(CFG, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=1)
+    with _cfg_lock:
+        os.makedirs(HOME, exist_ok=True)
+        tmp = CFG + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, CFG)
 
 
 # ---------- один екземпляр ----------
@@ -150,6 +155,12 @@ class App:
         self.inp.mag_setup()
         self.relay = None
         self.last_cmd = 0.0
+        from stealth import Stealth, hotkey_thread
+        if "stealth_rules" not in self.cfg:
+            self.cfg["stealth_rules"] = list(core.DEFAULT_STEALTH_RULES)
+        self.stealth = Stealth(self.cfg["stealth_rules"], on_change=lambda: self.q.put("stealth"),
+                               saved=self.cfg.get("stealth_hidden"), save=self.save_hidden)
+        self.hotkey_ok = hotkey_thread(lambda: self.q.put("toggle_stealth"))
 
         self.root = tk.Tk()
         self.root.title(APP)
@@ -160,9 +171,11 @@ class App:
         except tk.TclError:
             pass
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        self.tray = None
         self.build()
         self.start_relay()
         self.tray = self.make_tray()
+        self.render_stealth()
         if hidden:
             self.root.withdraw()
         self.root.after(150, self.poll)
@@ -178,6 +191,22 @@ class App:
         self.code_label.pack()
         self.code_label.bind("<Button-1>", lambda e: self.copy_link())
         tk.Label(r, text="(клац — скопіювати посилання)", bg=BG, fg=DIM, font=("Segoe UI", 8)).pack()
+
+        # ---- Ширма: сховати ігри й усе зайве перед демонстрацією екрана ----
+        box = tk.Frame(r, bg="#171a20", padx=12, pady=10)
+        box.pack(fill="x", padx=16, pady=(12, 0))
+        self.stealth_btn = tk.Button(box, command=lambda: self.stealth.set(None), relief="flat",
+                                     font=("Segoe UI", 11, "bold"), padx=10, pady=6)
+        self.stealth_btn.pack(fill="x")
+        hint = f"або {HOTKEY_LABEL} з будь-якого місця" if self.hotkey_ok else \
+            f"{HOTKEY_LABEL} зайнята іншою програмою, тож тільки кнопкою"
+        tk.Label(box, text=hint, bg="#171a20", fg=DIM, font=("Segoe UI", 8)).pack(pady=(4, 0))
+        self.stealth_info = tk.Label(box, bg="#171a20", fg=DIM, font=("Segoe UI", 9), wraplength=330, justify="center")
+        self.stealth_info.pack(pady=(2, 4))
+        tk.Button(box, text="Що ховати…", command=self.edit_rules, bg="#1f232b", fg=FG, relief="flat",
+                  activebackground="#3a4150", activeforeground=FG, padx=10, pady=2,
+                  font=("Segoe UI", 9)).pack()
+        self.render_stealth()
         self.status = tk.Label(r, text="Підключаюсь…", bg=BG, fg=DIM, font=("Segoe UI", 10))
         self.status.pack(pady=(10, 4))
 
@@ -205,6 +234,89 @@ class App:
         k = self.cfg["key"]
         self.code_label.configure(text=" ".join(k[i:i + 4] for i in range(0, len(k), 4)))
 
+    # ---- ширма ----
+    def save_hidden(self, hidden):
+        self.cfg["stealth_hidden"] = hidden
+        save_cfg(self.cfg)
+
+    def render_stealth(self):
+        st = self.stealth
+        if st.active:
+            self.stealth_btn.configure(text="👀  Повернути все назад", bg="#2c3b2a", fg="#9be08a",
+                                       activebackground="#3a4a38", activeforeground="#9be08a")
+            n = len(st.hidden)
+            msg = f"Сховано вікон: {n}. Нові вікна цих програм теж ховаються." if n else \
+                "Ширма увімкнена, але жодної програми зі списку зараз не відкрито."
+            if st.failed:
+                msg += "\nНе вдалося сховати: " + ", ".join(sorted(st.failed)) + \
+                    " (запущено від адміністратора; запусти Sofa Remote так само або закрий їх)."
+            self.stealth_info.configure(text=msg, fg="#e5a073" if st.failed else "#9be08a")
+        else:
+            self.stealth_btn.configure(text="🙈  Сховати зайве", bg="#2a2418", fg=ACC,
+                                       activebackground="#3a3220", activeforeground=ACC)
+            rules = ", ".join(st.rules) or "список порожній"
+            self.stealth_info.configure(text=f"Ховаю: {rules}", fg=DIM)
+        if self.tray:
+            try:
+                from PIL import Image
+                img = Image.open(resource("icon.png"))
+                self.tray.icon = img.convert("LA").convert("RGBA") if st.active else img
+                self.tray.title = APP + (" · ширма увімкнена" if st.active else "")
+                self.tray.update_menu()
+            except Exception:
+                pass
+
+    def edit_rules(self):
+        """Віконце зі списком: що саме ховати. Можна вписати слово або вибрати з відкритих програм."""
+        from stealth import running_apps
+        w = tk.Toplevel(self.root)
+        w.title("Що ховати")
+        w.configure(bg=BG)
+        w.resizable(False, False)
+        w.transient(self.root)
+        tk.Label(w, text="Слово з назви програми або заголовка вікна,\nпо одному в рядку (наприклад, pokerstars):",
+                 bg=BG, fg=FG, font=("Segoe UI", 10), justify="left").pack(anchor="w", padx=14, pady=(12, 4))
+        txt = tk.Text(w, width=34, height=8, bg="#151820", fg=FG, insertbackground=FG, relief="flat",
+                      font=("Consolas", 11))
+        txt.pack(padx=14)
+        txt.insert("1.0", "\n".join(self.stealth.rules))
+
+        tk.Label(w, text="Зараз відкриті програми (подвійний клік — додати):", bg=BG, fg=DIM,
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(10, 2))
+        lst = tk.Listbox(w, width=46, height=8, bg="#151820", fg=FG, relief="flat", font=("Segoe UI", 9),
+                         selectbackground="#3a4150", activestyle="none")
+        lst.pack(padx=14)
+        apps = running_apps()
+        for exe, title in apps:
+            lst.insert("end", f"{exe}  ·  {title[:40]}")
+
+        def add(_=None):
+            sel = lst.curselection()
+            if not sel:
+                return
+            word = apps[sel[0]][0].lower().removesuffix(".exe")
+            cur = [x.strip().lower() for x in txt.get("1.0", "end").splitlines()]
+            if word not in cur:
+                body = txt.get("1.0", "end").rstrip("\n")
+                txt.delete("1.0", "end")
+                txt.insert("1.0", (body + "\n" if body else "") + word)
+        lst.bind("<Double-Button-1>", add)
+
+        def save():
+            rules = core.clean_rules(txt.get("1.0", "end").splitlines())
+            self.cfg["stealth_rules"] = rules
+            save_cfg(self.cfg)
+            self.stealth.set_rules(rules)
+            self.render_stealth()
+            w.destroy()
+
+        row = tk.Frame(w, bg=BG)
+        row.pack(pady=12)
+        for text, fn in (("Додати вибрану", add), ("Зберегти", save), ("Скасувати", w.destroy)):
+            tk.Button(row, text=text, command=fn, bg="#1f232b", fg=FG, relief="flat",
+                      activebackground="#3a4150", activeforeground=FG, padx=10, pady=4,
+                      font=("Segoe UI", 9)).pack(side="left", padx=4)
+
     def copy_link(self):
         self.root.clipboard_clear()
         self.root.clipboard_append(core.pair_url(self.cfg["key"]))
@@ -216,7 +328,7 @@ class App:
             self.relay.stop()
         self.relay = Relay(self.cfg["key"], self.inp,
                            on_status=lambda s: self.q.put(("status", s)),
-                           on_command=self.touch)
+                           on_command=self.touch, stealth=self.stealth)
         self.relay.start()
 
     def touch(self):
@@ -254,6 +366,10 @@ class App:
 
     def quit(self):
         try:
+            self.stealth.set(False)     # ніколи не лишаємо програми невидимими
+        except Exception:
+            pass
+        try:
             self.tray.stop()
         except Exception:
             pass
@@ -267,6 +383,8 @@ class App:
             from PIL import Image
             icon = pystray.Icon("SofaRemote", Image.open(resource("icon.png")), APP, menu=pystray.Menu(
                 pystray.MenuItem("Показати QR", lambda: self.q.put("show"), default=True),
+                pystray.MenuItem(f"Сховати зайве ({HOTKEY_LABEL})", lambda: self.q.put("toggle_stealth"),
+                                 checked=lambda item: self.stealth.active),
                 pystray.MenuItem("Вийти", lambda: self.q.put("quit"))))
             icon.run_detached()
             return icon
@@ -282,6 +400,12 @@ class App:
                 elif m == "quit":
                     self.quit()
                     return
+                elif m == "toggle_stealth":
+                    self.stealth.set(None)
+                elif m == "stealth":
+                    self.render_stealth()
+                    if self.relay:
+                        self.relay.publish_state_soon()
                 elif isinstance(m, tuple) and m[0] == "status":
                     self.show_status(m[1])
         except queue.Empty:
@@ -337,16 +461,68 @@ def selftest(out_path):
     r.stop()
     report["got"] = probe.got
     ok = probe.got == [["move", 3, 4], ["key", "alt+tab"]]
+    report["stealth"] = st = selftest_stealth()
+    ok = ok and st.get("ok", False)
     report["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)
     sys.exit(0 if ok else 1)
 
 
+def selftest_stealth():
+    """Ширма по-справжньому: відкриваємо окреме вікно-приманку в іншому процесі,
+    ховаємо його правилом, переконуємось, що його не видно, і повертаємо."""
+    import stealth
+    title = "SofaStealthProbe"
+    cmd = [EXE] if FROZEN else [sys.executable, EXE]
+    p = subprocess.Popen(cmd + ["--probe-window", title])
+    rep = {}
+    try:
+        def probe_hwnds():
+            return [w[0] for w in stealth.visible_windows() if w[3] == title]
+        for _ in range(40):
+            if probe_hwnds():
+                break
+            time.sleep(0.5)
+        before = probe_hwnds()
+        rep["seen"] = bool(before)
+        st = stealth.Stealth(["sofastealthprobe"])
+        st.set(True)
+        time.sleep(0.3)
+        rep["hidden"] = len(st.hidden)
+        rep["visible_while_hidden"] = bool(probe_hwnds())
+        st.set(False)
+        time.sleep(0.3)
+        rep["visible_after"] = bool(probe_hwnds())
+        rep["match"] = [core.stealth_match(["pokerstars"], "PokerStars.exe", ""),
+                        core.stealth_match(["pokerstars.exe"], "", "PokerStars Lobby"),
+                        not core.stealth_match(["steam"], "chrome.exe", "Google Docs")]
+        rep["ok"] = (rep["seen"] and rep["hidden"] >= 1 and not rep["visible_while_hidden"]
+                     and rep["visible_after"] and all(rep["match"]))
+    except Exception as e:
+        rep["error"] = repr(e)
+        rep["ok"] = False
+    finally:
+        p.kill()
+    return rep
+
+
+def probe_window(title):
+    r = tk.Tk()
+    r.title(title)
+    r.geometry("240x80")
+    tk.Label(r, text=title).pack(expand=True)
+    r.after(60_000, r.destroy)
+    r.mainloop()
+
+
 def main():
     if sys.platform != "win32":
         sys.exit("Sofa Remote для ПК працює тільки на Windows.")
     args = sys.argv[1:]
+    if args[:1] == ["--probe-window"]:
+        probe_window(args[1] if len(args) > 1 else "probe")
+        return
     if args[:1] == ["--selftest"]:
         selftest(args[1] if len(args) > 1 else "selftest.json")
         return

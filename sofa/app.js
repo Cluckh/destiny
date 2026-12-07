@@ -79,6 +79,21 @@ async function start() {
   }
   select(current);
 
+  // ---- ширма: одним натиском ховає ігри, PokerStars і т. д. перед демонстрацією екрана ----
+  const hide = $('hide');
+  let hidden = false;
+  const paintHide = () => {
+    hide.classList.toggle('on', hidden);
+    hide.textContent = hidden ? '👀' : '🙈';
+    hide.title = hidden ? 'Повернути сховані програми' : 'Сховати зайве на ПК (ширма)';
+  };
+  app.onState((st) => { hidden = !!st.hide; paintHide(); });
+  hide.onclick = () => {
+    hidden = !hidden;            // одразу показуємо, ПК підтвердить своїм станом
+    paintHide();
+    link.send({ a: 'stealth', on: hidden });
+  };
+
   $('unpair').onclick = () => {
     if (!confirm('Відв\'язати цей телефон від ПК? Потім треба буде знову відсканувати QR.')) return;
     store.set('key', '');

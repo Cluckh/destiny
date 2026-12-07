@@ -1,7 +1,7 @@
 // Окремий service worker для пульта: scope /destiny/sofa/ вужчий за кореневий,
 // тож сторінки пульта обслуговує саме він. Network-first: оновлення видно одразу,
 // кеш — щоб пульт відкривався навіть при поганому інтернеті.
-const CACHE = 'sofa-v1';
+const CACHE = 'sofa-v2';
 const ASSETS = ['./', './index.html', './app.js', './link.js', './pad.js', './tabs/general.js', './tabs/brante.js',
   './mqtt.min.js', './manifest.json', './icon-192.png', './apple-touch-icon.png'];
 
