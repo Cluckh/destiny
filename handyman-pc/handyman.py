@@ -1,12 +1,16 @@
 """
-Sofa Remote для ПК: одна іконка на робочому столі.
+Handyman для ПК: мультитул з дрібних зручностей, одна іконка на робочому столі.
+Зараз уміє: пульт з телефона (курсор, клавіші, пульти для ігор) і «Ширму»
+(сховати ігри та PokerStars перед демонстрацією екрана). Далі буде більше.
 
 Запускаєш — з'являється віконце з QR-кодом і значок у треї.
 Скануєш QR телефоном один раз, і далі пульт на телефоні працює щоразу,
 коли ця програма запущена (вдома, з мобільного інтернету — звідусіль).
 
-Перший запуск SofaRemote.exe сам «встановлює» програму:
-копіює себе в %LOCALAPPDATA%\\SofaRemote і кладе ярлик на робочий стіл.
+Перший запуск Handyman.exe сам «встановлює» програму:
+копіює себе в %LOCALAPPDATA%\\Handyman і кладе ярлик на робочий стіл.
+Якщо раніше стояв Sofa Remote, переносить його ключ (телефон лишається спареним),
+автозапуск і прибирає старий ярлик.
 """
 import json
 import os
@@ -22,13 +26,16 @@ from tkinter import messagebox
 
 import core
 
-APP = "Sofa Remote"
+APP = "Handyman"
 IPC_PORT = 47651                     # через нього другий запуск будить перший
 FROZEN = getattr(sys, "frozen", False)
 EXE = sys.executable if FROZEN else os.path.abspath(__file__)
-HOME = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "SofaRemote")
+APPDATA = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+HOME = os.path.join(APPDATA, "Handyman")
 CFG = os.path.join(HOME, "config.json")
-INSTALLED_EXE = os.path.join(HOME, "SofaRemote.exe")
+INSTALLED_EXE = os.path.join(HOME, "Handyman.exe")
+OLD_HOME = os.path.join(APPDATA, "SofaRemote")      # стара назва: Sofa Remote
+RUN_NAME, OLD_RUN_NAME = "Handyman", "SofaRemote"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NO_WINDOW = 0x08000000
 
@@ -93,16 +100,17 @@ def ipc_server(q):
 # ---------- встановлення, ярлик, автозапуск ----------
 def make_shortcut(target):
     ps = ("$d=[Environment]::GetFolderPath('Desktop');"
-          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Sofa Remote.lnk'));"
+          "Remove-Item -LiteralPath (Join-Path $d 'Sofa Remote.lnk') -ErrorAction SilentlyContinue;"
+          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Handyman.lnk'));"
           f"$s.TargetPath='{target}';$s.WorkingDirectory='{os.path.dirname(target)}';"
-          f"$s.IconLocation='{target},0';$s.Description='Пульт з телефона';$s.Save()")
+          f"$s.IconLocation='{target},0';$s.Description='Мультитул для ПК: пульт з телефона, ширма і т. д.';$s.Save()")
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                    creationflags=NO_WINDOW, check=False)
 
 
 def self_install():
     """Якщо exe запущено не зі своєї папки (наприклад, із Завантажень) —
-    копіюємо його в %LOCALAPPDATA%\\SofaRemote, робимо ярлик і перезапускаємось звідти."""
+    копіюємо його в %LOCALAPPDATA%\\Handyman, робимо ярлик і перезапускаємось звідти."""
     if not FROZEN or os.path.normcase(EXE) == os.path.normcase(INSTALLED_EXE):
         return False
     os.makedirs(HOME, exist_ok=True)
@@ -116,16 +124,47 @@ def self_install():
             time.sleep(0.5)
     else:
         return False
+    migrate_from_sofa()
     make_shortcut(INSTALLED_EXE)
     subprocess.Popen([INSTALLED_EXE, "--installed"], close_fds=True)
     return True
+
+
+def migrate_from_sofa():
+    """Sofa Remote → Handyman: забираємо ключ (щоб телефон не треба було спарювати заново),
+    налаштування й автозапуск, а стару папку прибираємо."""
+    import winreg
+    old_cfg = os.path.join(OLD_HOME, "config.json")
+    if os.path.isfile(old_cfg) and not os.path.isfile(CFG):
+        try:
+            shutil.copy2(old_cfg, CFG)
+        except OSError:
+            pass
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            try:
+                winreg.QueryValueEx(k, OLD_RUN_NAME)
+                had = True
+            except OSError:
+                had = False
+            if had:
+                winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, f'"{INSTALLED_EXE}" --hidden')
+                winreg.DeleteValue(k, OLD_RUN_NAME)
+    except OSError:
+        pass
+    if os.path.isdir(OLD_HOME) and os.path.isfile(CFG):
+        for _ in range(6):            # стара програма могла ще не встигнути закритись
+            shutil.rmtree(OLD_HOME, ignore_errors=True)
+            if not os.path.isdir(OLD_HOME):
+                break
+            time.sleep(0.5)
 
 
 def autostart_get():
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, "SofaRemote")
+            winreg.QueryValueEx(k, RUN_NAME)
             return True
     except OSError:
         return False
@@ -136,10 +175,10 @@ def autostart_set(on):
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
         if on:
             cmd = f'"{EXE}" --hidden' if FROZEN else f'"{sys.executable}" "{EXE}" --hidden'
-            winreg.SetValueEx(k, "SofaRemote", 0, winreg.REG_SZ, cmd)
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
         else:
             try:
-                winreg.DeleteValue(k, "SofaRemote")
+                winreg.DeleteValue(k, RUN_NAME)
             except OSError:
                 pass
 
@@ -182,7 +221,7 @@ class App:
 
     def build(self):
         r = self.root
-        tk.Label(r, text="🛋  Sofa Remote", bg=BG, fg=FG, font=("Segoe UI", 16, "bold")).pack(pady=(16, 2))
+        tk.Label(r, text="🛠  Handyman", bg=BG, fg=FG, font=("Segoe UI", 16, "bold")).pack(pady=(16, 2))
         tk.Label(r, text="Відскануй камерою телефона — і керуй ПК з дивана",
                  bg=BG, fg=DIM, font=("Segoe UI", 10)).pack()
         self.qr_label = tk.Label(r, bg="white", bd=0)
@@ -249,7 +288,7 @@ class App:
                 "Ширма увімкнена, але жодної програми зі списку зараз не відкрито."
             if st.failed:
                 msg += "\nНе вдалося сховати: " + ", ".join(sorted(st.failed)) + \
-                    " (запущено від адміністратора; запусти Sofa Remote так само або закрий їх)."
+                    " (запущено від адміністратора; запусти Handyman так само або закрий їх)."
             self.stealth_info.configure(text=msg, fg="#e5a073" if st.failed else "#9be08a")
         else:
             self.stealth_btn.configure(text="🙈  Сховати зайве", bg="#2a2418", fg=ACC,
@@ -259,8 +298,7 @@ class App:
         if self.tray:
             try:
                 from PIL import Image
-                img = Image.open(resource("icon.png"))
-                self.tray.icon = img.convert("LA").convert("RGBA") if st.active else img
+                self.tray.icon = Image.open(resource("icon-gray.png" if st.active else "icon.png"))
                 self.tray.title = APP + (" · ширма увімкнена" if st.active else "")
                 self.tray.update_menu()
             except Exception:
@@ -353,7 +391,7 @@ class App:
 
     def shortcut(self):
         make_shortcut(EXE)
-        messagebox.showinfo(APP, "Ярлик «Sofa Remote» тепер на робочому столі.")
+        messagebox.showinfo(APP, "Ярлик «Handyman» тепер на робочому столі.")
 
     def rekey(self):
         if not messagebox.askyesno(APP, "Створити новий ключ?\n\nСтарий пульт на телефоні перестане "
@@ -381,7 +419,7 @@ class App:
         try:
             import pystray
             from PIL import Image
-            icon = pystray.Icon("SofaRemote", Image.open(resource("icon.png")), APP, menu=pystray.Menu(
+            icon = pystray.Icon("Handyman", Image.open(resource("icon.png")), APP, menu=pystray.Menu(
                 pystray.MenuItem("Показати QR", lambda: self.q.put("show"), default=True),
                 pystray.MenuItem(f"Сховати зайве ({HOTKEY_LABEL})", lambda: self.q.put("toggle_stealth"),
                                  checked=lambda item: self.stealth.active),
@@ -426,6 +464,7 @@ def selftest(out_path):
     from relay import Relay
     report = {}
     Image.open(resource("icon.png")).load()
+    Image.open(resource("icon-gray.png")).load()
     qrcode.make(core.pair_url(core.new_key())).get_image()
     report["winput_keys"] = len(winput.KEYS)
 
@@ -518,7 +557,7 @@ def probe_window(title):
 
 def main():
     if sys.platform != "win32":
-        sys.exit("Sofa Remote для ПК працює тільки на Windows.")
+        sys.exit("Handyman працює тільки на Windows.")
     args = sys.argv[1:]
     if args[:1] == ["--probe-window"]:
         probe_window(args[1] if len(args) > 1 else "probe")

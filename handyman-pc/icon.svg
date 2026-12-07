@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" style=""><defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a1d22"/><stop offset="1" stop-color="#121013"/></linearGradient>
+ <linearGradient id="red" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ef4b4b"/><stop offset="1" stop-color="#b92228"/></linearGradient>
+ <linearGradient id="steel" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f4f6f9"/><stop offset="1" stop-color="#a9b0ba"/></linearGradient>
+</defs><rect width="512" height="512" rx="112" fill="url(#bg)"/><g transform="translate(0 0) scale(1)">
+<g>
+ <!-- blade (knife) -->
+ <path d="M150 196 L214 70 Q222 56 232 66 Q240 74 236 88 L196 206 Z" fill="url(#steel)" stroke="#8d939c" stroke-width="3"/>
+ <!-- screwdriver -->
+ <path d="M322 196 L338 92 Q340 80 352 80 L362 80 Q372 82 370 94 L356 200 Z" fill="url(#steel)" stroke="#8d939c" stroke-width="3"/>
+ <rect x="334" y="70" width="34" height="18" rx="4" fill="#cfd4db" transform="rotate(6 351 79)"/>
+ <!-- cursor tool -->
+ <path d="M300 310 L410 404 L362 408 L388 460 L362 472 L336 420 L302 452 Z" fill="url(#steel)" stroke="#8d939c" stroke-width="3" stroke-linejoin="round"/>
+ <!-- body -->
+ <rect x="86" y="190" width="340" height="132" rx="66" fill="url(#red)"/>
+ <rect x="86" y="190" width="340" height="132" rx="66" fill="none" stroke="#7a1418" stroke-width="4"/>
+ <path d="M120 214 Q256 196 392 214" stroke="#fff" stroke-opacity=".28" stroke-width="10" fill="none" stroke-linecap="round"/>
+ <circle cx="152" cy="256" r="16" fill="#8d1a1f"/><circle cx="152" cy="256" r="7" fill="#c9cdd4"/>
+ <circle cx="360" cy="256" r="16" fill="#8d1a1f"/><circle cx="360" cy="256" r="7" fill="#c9cdd4"/>
+ <rect x="228" y="224" width="56" height="64" rx="8" fill="#fff" opacity="0"/>
+ <path d="M256 222 v68 M222 256 h68" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+</g></g></svg>

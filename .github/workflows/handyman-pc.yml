@@ -1,0 +1,93 @@
+# Збирає Handyman.exe для Windows, перевіряє його наскрізним самотестом
+# і (з гілки main) кладе в реліз «handyman-latest». Посилання для завантаження не змінюється:
+# https://github.com/Cluckh/destiny/releases/download/handyman-latest/Handyman.exe
+# Той самий файл під старою назвою SofaRemote.exe іде і в старий реліз «sofa-latest»,
+# щоб старі посилання теж давали свіжу версію.
+name: Handyman (Windows exe)
+
+on:
+  push:
+    paths:
+      - 'handyman-pc/**'
+      - '.github/workflows/handyman-pc.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: handyman-pc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.11.1
+
+      - name: Build Handyman.exe
+        run: >
+          pyinstaller --noconfirm --onefile --noconsole --name Handyman
+          --icon icon.ico --hidden-import pystray._win32
+          --add-data "icon.png;." --add-data "icon-gray.png;." --add-data "icon.ico;."
+          handyman.py
+
+      - name: Self-test (real broker, signed command round-trip, stealth)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Handyman.exe -ArgumentList '--selftest', "$PWD\selftest.json" -Wait -PassThru
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
+      - name: Upgrade test (Sofa Remote → Handyman keeps the pairing key and autostart)
+        shell: pwsh
+        run: |
+          $la = Join-Path $env:RUNNER_TEMP 'la'
+          New-Item -ItemType Directory -Force (Join-Path $la 'SofaRemote') | Out-Null
+          '{"key": "AAAAAAAAAAAAAAAAAAAAAA", "stealth_rules": ["pokerstars"]}' | Set-Content -Encoding utf8 (Join-Path $la 'SofaRemote\config.json')
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }
+          New-ItemProperty -Path $run -Name SofaRemote -Value '"x" --hidden' -Force | Out-Null
+          $env:LOCALAPPDATA = $la
+          $p = Start-Process -FilePath dist\Handyman.exe -PassThru
+          $p.WaitForExit(60000) | Out-Null
+          Start-Sleep -Seconds 8
+          Get-Process Handyman -ErrorAction SilentlyContinue | Stop-Process -Force
+          $cfg = Get-Content (Join-Path $la 'Handyman\config.json') -Raw | ConvertFrom-Json
+          $auto = (Get-ItemProperty -Path $run).Handyman
+          $old = (Get-ItemProperty -Path $run).SofaRemote
+          "key=$($cfg.key) rules=$($cfg.stealth_rules) auto=$auto old=$old oldDir=$(Test-Path (Join-Path $la 'SofaRemote')) exe=$(Test-Path (Join-Path $la 'Handyman\Handyman.exe'))"
+          if ($cfg.key -ne 'AAAAAAAAAAAAAAAAAAAAAA') { throw 'pairing key was not migrated' }
+          if (-not $auto -or $auto -notlike '*Handyman.exe*') { throw 'autostart was not migrated' }
+          if ($old) { throw 'old autostart entry left behind' }
+          if (Test-Path (Join-Path $la 'SofaRemote')) { throw 'old folder left behind' }
+          Remove-ItemProperty -Path $run -Name Handyman -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Handyman
+          path: handyman-pc/dist/Handyman.exe
+
+      - name: Publish to releases handyman-latest (+ sofa-latest)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view handyman-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create handyman-latest --title "Handyman для ПК" --notes "Завантаж Handyman.exe і запусти. Інструкція: handyman-pc/README.md"
+          }
+          gh release upload handyman-latest dist\Handyman.exe --clobber
+          Copy-Item dist\Handyman.exe dist\SofaRemote.exe
+          gh release view sofa-latest *> $null
+          if ($LASTEXITCODE -eq 0) { gh release upload sofa-latest dist\SofaRemote.exe --clobber }
+          exit 0
