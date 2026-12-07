@@ -66,6 +66,36 @@ jobs:
           if (-not $r.lite -or $r.ipc_port -ne 47652 -or $r.home -notlike '*\SofaRemote' -or $r.pair_url -notlike '*/destiny/sofa/#k=*') { throw 'Sofa Remote edition settings are wrong' }
           if ($r.stealth) { throw 'Sofa Remote lite must not include stealth' }
 
+      - name: Respawn test (relaunching itself must not reuse the dead _MEI folder)
+        shell: pwsh
+        run: |
+          foreach ($exe in @('dist\Handyman.exe', 'dist\SofaRemoteLite\SofaRemote.exe')) {
+            $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+            $p = Start-Process -FilePath $exe -ArgumentList '--respawn-test' -PassThru
+            $p.WaitForExit(60000) | Out-Null
+            Start-Sleep -Seconds 10
+            $alive = Get-Process $name -ErrorAction SilentlyContinue
+            "${name}: respawned copy alive = $([bool]$alive)"
+            Get-Process $name -ErrorAction SilentlyContinue | Stop-Process -Force
+            if (-not $alive) { throw "$name could not relaunch itself (Failed to load Python DLL?)" }
+          }
+
+      - name: Admin flow (UAC yes → task → elevated copy from Program Files is running)
+        shell: pwsh
+        run: |
+          foreach ($e in @(@{exe='dist\Handyman.exe'; task='Handyman-admin'; name='Handyman'},
+                           @{exe='dist\SofaRemoteLite\SofaRemote.exe'; task='SofaRemote-admin'; name='SofaRemote'})) {
+            $p = Start-Process -FilePath $e.exe -ArgumentList '--admin-flow-test' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$($e.name) admin flow failed: $($p.ExitCode)" }
+            Start-Sleep -Seconds 15
+            $alive = Get-Process $e.name -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$env:ProgramFiles\*" }
+            "$($e.name): elevated copy alive = $([bool]$alive) $($alive.Path)"
+            Get-Process $e.name -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 2
+            Start-Process -FilePath $e.exe -ArgumentList '--admin-setup', '--remove' -Wait | Out-Null
+            if (-not $alive) { throw "$($e.name) did not come back with admin rights after UAC" }
+          }
+
       - name: Upgrade test (Sofa Remote → Handyman keeps the pairing key and autostart)
         shell: pwsh
         run: |
@@ -79,6 +109,11 @@ jobs:
           $p = Start-Process -FilePath dist\Handyman.exe -PassThru
           $p.WaitForExit(60000) | Out-Null
           Start-Sleep -Seconds 8
+          # встановлена копія, яку запустив інсталятор, має реально працювати (а не впасти з
+          # «Failed to load Python DLL», коли інсталятор вийшов і стер свою папку _MEI)
+          $alive = Get-Process Handyman -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$la\*" }
+          "installed copy alive: $([bool]$alive)"
+          if (-not $alive) { throw 'installed copy did not stay running after the installer exited' }
           Get-Process Handyman -ErrorAction SilentlyContinue | Stop-Process -Force
           $cfg = Get-Content (Join-Path $la 'Handyman\config.json') -Raw | ConvertFrom-Json
           $auto = (Get-ItemProperty -Path $run).Handyman
