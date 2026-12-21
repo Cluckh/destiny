@@ -21,7 +21,7 @@ import json
 import secrets
 import time
 
-VERSION = "2.2"
+VERSION = "2.3"
 # ПК тримає з'єднання з обома брокерами одразу; телефон бере той, що відповів першим.
 BROKERS = [("broker.hivemq.com", 8883), ("broker.emqx.io", 8883)]
 PAGE_URL = "https://cluckh.github.io/destiny/handyman/"
@@ -94,6 +94,12 @@ class Verifier:
         # після перезапуску ПК лічильники забуваються, тож команди, підписані
         # до запуску, не приймаємо взагалі — так їх не можна «програти» повторно
         self.boot_ms = int(time.time() * 1000) - BOOT_GRACE_MS
+        # мітка цього запуску: ПК шле її в стані, телефон додає до кожної команди.
+        # З правильною міткою команду приймаємо, навіть якщо годинник телефона чи ПК
+        # збився (на ПК тата годинник розійшовся, і курсор «мертвий» при зеленій крапці).
+        # Повтори відсікає лічильник, а старі запуски — інша мітка.
+        self.boot = b64u(secrets.token_bytes(9))
+        self.dead = set()  # сесії, витіснені з self.last: їм більше не віримо
 
     def open(self, raw: bytes, now_ms=None):
         msg = unseal(self.key, raw, "cmd")
@@ -101,13 +107,17 @@ class Verifier:
             sid, n, t, cmds = str(msg["s"]), int(msg["n"]), int(msg["t"]), msg["c"]
         except (KeyError, TypeError, ValueError):
             return None
-        now = int(time.time() * 1000) if now_ms is None else now_ms
-        if abs(now - t) > MAX_SKEW_MS or t < self.boot_ms:
-            return None
-        if n <= self.last.get(sid, -1):
+        if msg.get("b") != self.boot:
+            # старий телефон (без мітки запуску): перевіряємо за годинником, як раніше
+            now = int(time.time() * 1000) if now_ms is None else now_ms
+            if abs(now - t) > MAX_SKEW_MS or t < self.boot_ms:
+                return None
+        if sid in self.dead or n <= self.last.get(sid, -1):
             return None
         if sid not in self.last and len(self.last) >= MAX_SESSIONS:
-            self.last.pop(next(iter(self.last)))
+            old = next(iter(self.last))
+            self.last.pop(old)
+            self.dead.add(old)
         self.last[sid] = n
         if isinstance(cmds, dict):
             cmds = [cmds]

@@ -97,6 +97,7 @@ export class Link {
         { name: 'AES-GCM', iv: b64uDecode(env.i), additionalData: enc.encode('state') }, this.ekey, b64uDecode(env.d));
       const st = JSON.parse(new TextDecoder().decode(plain));
       this.pcState.set(c, st);
+      if (st.b) this.boot = st.b; // мітка запуску ПК: з нею команди працюють і при збитому годиннику
       this.report();
     } catch (e) { /* чуже або бите повідомлення — ігноруємо */ }
   }
@@ -147,7 +148,9 @@ export class Link {
     cmds.push(...this.queue.splice(0));
     if (!cmds.length) return;
     const n = ++this.n;
-    const p = JSON.stringify({ s: this.sid, n, t: Date.now(), c: cmds });
+    const msg = { s: this.sid, n, t: Date.now(), c: cmds };
+    if (this.boot) msg.b = this.boot;
+    const p = JSON.stringify(msg);
     this.chain = this.chain.then(async () => {
       const c = this.target();
       if (!c) return;
