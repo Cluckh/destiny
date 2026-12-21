@@ -1,6 +1,6 @@
 // Service worker полегшеного Sofa Remote: scope /destiny/sofa/. Код пульта лежить у ../handyman/,
 // його теж кешуємо, щоб пульт відкривався при поганому інтернеті. Network-first.
-const CACHE = 'sofa-lite-v1';
+const CACHE = 'sofa-lite-v2';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './apple-touch-icon.png',
   '../handyman/app.js', '../handyman/link.js', '../handyman/pad.js', '../handyman/tabs/general.js',
   '../handyman/tabs/brante.js', '../handyman/mqtt.min.js'];
